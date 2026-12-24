@@ -53,7 +53,7 @@ func TestRequestFailures(t *testing.T) {
 			handler: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) },
 			check: func(t *testing.T, err error) {
 				var e *Error
-				if !errors.As(err, &e) || e.HTTPStatus != 502 || !e.Retryable() || e.Error() != "stripe: 502: Bad Gateway" {
+				if !errors.As(err, &e) || e.HTTPStatus != 502 || !Retryable(err) || e.Error() != "stripe: 502: Bad Gateway" {
 					t.Errorf("err = %v", err)
 				}
 			},
@@ -63,7 +63,7 @@ func TestRequestFailures(t *testing.T) {
 			handler: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) },
 			check: func(t *testing.T, err error) {
 				var e *Error
-				if !errors.As(err, &e) || !e.Retryable() {
+				if !errors.As(err, &e) || !Retryable(err) {
 					t.Errorf("err = %v", err)
 				}
 			},
@@ -73,7 +73,7 @@ func TestRequestFailures(t *testing.T) {
 			handler: stripeError(402, `{"error":{"type":"card_error","code":"card_declined","message":"Your card was declined."}}`),
 			check: func(t *testing.T, err error) {
 				var e *Error
-				if !errors.As(err, &e) || e.Retryable() || e.Code != "card_declined" || e.Type != "card_error" {
+				if !errors.As(err, &e) || Retryable(err) || e.Code != "card_declined" || e.Type != "card_error" {
 					t.Errorf("err = %v", err)
 				}
 			},
@@ -109,7 +109,7 @@ func TestAnUnreachableStripeIsAnError(t *testing.T) {
 	srv.Close()
 	_, err := (&Client{APIKey: "sk_test", BaseURL: srv.URL}).GetSubscription(context.Background(), "sub_1")
 	var e *Error
-	if err == nil || errors.As(err, &e) {
+	if err == nil || errors.As(err, &e) || !strings.HasPrefix(err.Error(), "stripe: GET /v1/subscriptions/sub_1: ") {
 		t.Errorf("err = %v, want a transport error", err)
 	}
 }
@@ -183,5 +183,74 @@ func TestAllInvoicesEndsOnAnError(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("yielded %d times", n)
+	}
+}
+
+func TestRetryable(t *testing.T) {
+	answered := func(status int, shouldRetry string) error {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if shouldRetry != "" {
+				w.Header().Set("Stripe-Should-Retry", shouldRetry)
+			}
+			w.WriteHeader(status)
+		}))
+		defer srv.Close()
+		_, err := (&Client{APIKey: "sk_test", BaseURL: srv.URL}).GetSubscription(context.Background(), "sub_1")
+		return err
+	}
+	unreachable := httptest.NewServer(http.NotFoundHandler())
+	unreachable.Close()
+	_, noAnswer := (&Client{APIKey: "sk_test", BaseURL: unreachable.URL}).GetSubscription(context.Background(), "sub_1")
+
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"a fault on Stripe's side", answered(500, ""), true},
+		{"a status just below one", answered(499, ""), false},
+		{"a conflict", answered(409, ""), true},
+		{"a bad request", answered(400, ""), false},
+		{"a bad request Stripe says to retry", answered(400, "true"), true},
+		{"a fault Stripe says not to retry", answered(503, "false"), false},
+		{"no answer", noAnswer, true},
+		{"an answer that is not a subscription", ErrNotOneItem, false},
+		{"another error", errors.New("boom"), false},
+		{"no error", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Retryable(tc.err); got != tc.want {
+				t.Errorf("Retryable(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIsNotFoundIsOnlyAStripe404(t *testing.T) {
+	for _, err := range []error{&Error{HTTPStatus: 500}, errors.New("not found"), nil} {
+		if IsNotFound(err) {
+			t.Errorf("IsNotFound(%v) = true", err)
+		}
+	}
+	if !IsNotFound(fmt.Errorf("wrapped: %w", &Error{HTTPStatus: 404})) {
+		t.Error("a wrapped 404 is not found")
+	}
+}
+
+func TestAnEmptySubscriptionIDIsRefusedBeforeStripeIsAsked(t *testing.T) {
+	c := refusingServer(t)
+	ctx := context.Background()
+	calls := map[string]func() (Subscription, error){
+		"GetSubscription":   func() (Subscription, error) { return c.GetSubscription(ctx, "") },
+		"SetQuantity":       func() (Subscription, error) { return c.SetQuantity(ctx, Subscription{ItemID: "si_1"}, 2, "", "") },
+		"Cancel":            func() (Subscription, error) { return c.Cancel(ctx, "") },
+		"CancelAtPeriodEnd": func() (Subscription, error) { return c.CancelAtPeriodEnd(ctx, "") },
+		"KeepRenewing":      func() (Subscription, error) { return c.KeepRenewing(ctx, "") },
+	}
+	for name, call := range calls {
+		if _, err := call(); err == nil {
+			t.Errorf("%s with no id succeeded", name)
+		}
 	}
 }

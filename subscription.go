@@ -99,7 +99,7 @@ func (raw stripeSubscription) decode() (Subscription, error) {
 		Quantity:          item.Quantity,
 		CancelAtPeriodEnd: raw.CancelAtPeriodEnd,
 		Metadata:          raw.Metadata,
-		Created:           time.Unix(raw.Created, 0).UTC(),
+		Created:           unixTime(raw.Created),
 	}
 	// Since 2025-03-31.basil the period is on the item; before, on the subscription.
 	periodEnd := item.CurrentPeriodEnd
@@ -163,12 +163,12 @@ func (c *Client) CreateSubscription(ctx context.Context, p SubscriptionParams) (
 	if err := setMetadata(form, p.Metadata); err != nil {
 		return Subscription{}, err
 	}
-	return c.subscription(ctx, http.MethodPost, "/v1/subscriptions", form, p.IdempotencyKey)
+	return c.decodeSubscription(ctx, http.MethodPost, "/v1/subscriptions", form, p.IdempotencyKey)
 }
 
 // GetSubscription returns the subscription as Stripe has it now.
 func (c *Client) GetSubscription(ctx context.Context, id string) (Subscription, error) {
-	return c.subscription(ctx, http.MethodGet, "/v1/subscriptions/"+url.PathEscape(id), nil, "")
+	return c.subscription(ctx, http.MethodGet, id, nil, "")
 }
 
 // Proration is how Stripe charges for a change part-way through a period. The zero value
@@ -199,12 +199,12 @@ func (c *Client) SetQuantity(ctx context.Context, s Subscription, quantity int, 
 	if proration != "" {
 		form.Set("proration_behavior", string(proration))
 	}
-	return c.subscription(ctx, http.MethodPost, "/v1/subscriptions/"+url.PathEscape(s.ID), form, idempotencyKey)
+	return c.subscription(ctx, http.MethodPost, s.ID, form, idempotencyKey)
 }
 
 // Cancel ends the subscription now.
 func (c *Client) Cancel(ctx context.Context, id string) (Subscription, error) {
-	return c.subscription(ctx, http.MethodDelete, "/v1/subscriptions/"+url.PathEscape(id), nil, "")
+	return c.subscription(ctx, http.MethodDelete, id, nil, "")
 }
 
 // CancelAtPeriodEnd ends the subscription when its paid period runs out.
@@ -219,10 +219,19 @@ func (c *Client) KeepRenewing(ctx context.Context, id string) (Subscription, err
 
 func (c *Client) setCancelAtPeriodEnd(ctx context.Context, id string, cancel bool) (Subscription, error) {
 	form := url.Values{"cancel_at_period_end": {strconv.FormatBool(cancel)}}
-	return c.subscription(ctx, http.MethodPost, "/v1/subscriptions/"+url.PathEscape(id), form, "")
+	return c.subscription(ctx, http.MethodPost, id, form, "")
 }
 
-func (c *Client) subscription(ctx context.Context, method, path string, form url.Values, idempotencyKey string) (Subscription, error) {
+// subscription calls one subscription's endpoint. An empty id would name the collection,
+// where a GET lists subscriptions and a POST creates one.
+func (c *Client) subscription(ctx context.Context, method, id string, form url.Values, idempotencyKey string) (Subscription, error) {
+	if id == "" {
+		return Subscription{}, errors.New("stripe: no subscription id")
+	}
+	return c.decodeSubscription(ctx, method, "/v1/subscriptions/"+url.PathEscape(id), form, idempotencyKey)
+}
+
+func (c *Client) decodeSubscription(ctx context.Context, method, path string, form url.Values, idempotencyKey string) (Subscription, error) {
 	var raw stripeSubscription
 	if err := c.do(ctx, method, path, form, idempotencyKey, &raw); err != nil {
 		return Subscription{}, err

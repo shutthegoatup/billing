@@ -58,9 +58,14 @@ e, err := hook.Parse(body, r.Header.Get("Stripe-Signature"))
 if err != nil { /* 400 */ }
 if e.IsSubscription() {
 	sub, err := c.Refresh(ctx, e)
+	if errors.Is(err, billing.ErrNotOneItem) { /* 200: redelivery won't change it */ }
+	if err != nil { /* 500: Stripe sends it again */ }
 	// Store sub against sub.Metadata["org"].
 }
 ```
+
+`billing.Retryable(err)` says whether a failed call may succeed if made again unchanged:
+it follows Stripe's `Stripe-Should-Retry` header, and counts a call that got no answer.
 
 Each event is a poke, and what is stored is the subscription as Stripe has it now. Stripe
 delivers late, twice and out of order, and an event's `created` is in whole seconds, so

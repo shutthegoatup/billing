@@ -154,6 +154,16 @@ func refusingServer(t *testing.T) *Client {
 	return &Client{APIKey: "sk_test", BaseURL: srv.URL}
 }
 
+func TestSetQuantityToOne(t *testing.T) {
+	c, got := stripeServer(t, 200, oneItem)
+	if _, err := c.SetQuantity(context.Background(), Subscription{ID: "sub_1", ItemID: "si_1"}, 1, "", "k"); err != nil {
+		t.Fatal(err)
+	}
+	if got.form.Get("items[0][quantity]") != "1" {
+		t.Errorf("sent %v", got.form)
+	}
+}
+
 func TestQuantityBelowOneIsRefusedBeforeStripeIsAsked(t *testing.T) {
 	c := refusingServer(t)
 	if _, err := c.SetQuantity(context.Background(), Subscription{}, 0, ProrateNone, ""); err == nil {
@@ -187,13 +197,13 @@ func TestStripeErrors(t *testing.T) {
 	if !errors.As(err, &e) {
 		t.Fatalf("err = %v, want *Error", err)
 	}
-	if e.Code != "resource_missing" || e.RequestID != "req_1" || e.Retryable() || !IsNotFound(err) {
+	if e.Code != "resource_missing" || e.RequestID != "req_1" || Retryable(err) || !IsNotFound(err) {
 		t.Errorf("error %+v", e)
 	}
 
 	c, _ = stripeServer(t, 503, `not json`)
 	_, err = c.GetSubscription(context.Background(), "sub_1")
-	if !errors.As(err, &e) || !e.Retryable() {
+	if !errors.As(err, &e) || !Retryable(err) {
 		t.Errorf("a 503 is not temporary: %v", err)
 	}
 }
@@ -208,7 +218,8 @@ func TestInvoices(t *testing.T) {
 	if got.method != http.MethodGet || got.form.Get("limit") != "100" || got.form.Get("starting_after") != "in_0" {
 		t.Errorf("sent %s %v", got.method, got.form)
 	}
-	if !more || len(inv) != 1 || inv[0].Currency != "GBP" || inv[0].Amount != 2500 {
+	if !more || len(inv) != 1 || inv[0].Currency != "GBP" || inv[0].Amount != 2500 ||
+		!inv[0].PeriodStart.IsZero() || !inv[0].PeriodEnd.IsZero() {
 		t.Errorf("returned %+v %v", inv, more)
 	}
 }

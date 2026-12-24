@@ -193,17 +193,28 @@ func newHost(f *fakeStripe, c *billing.Client) *host {
 	}
 }
 
-func (h *host) receive(t *testing.T, d delivery) {
-	t.Helper()
+// handle is the webhook handler the package documents, answering with an HTTP status.
+func (h *host) handle(d delivery) (int, error) {
 	e, err := h.hook.Parse(d.body, d.signature)
 	if err != nil {
-		t.Fatalf("parse: %v", err)
+		return http.StatusBadRequest, err
 	}
 	sub, err := h.client.Refresh(context.Background(), e)
+	if errors.Is(err, billing.ErrNotOneItem) {
+		return http.StatusOK, nil
+	}
 	if err != nil {
-		t.Fatal(err)
+		return http.StatusInternalServerError, err
 	}
 	h.latest[sub.ID] = sub
+	return http.StatusOK, nil
+}
+
+func (h *host) receive(t *testing.T, d delivery) {
+	t.Helper()
+	if status, err := h.handle(d); status != http.StatusOK {
+		t.Fatalf("answered %d: %v", status, err)
+	}
 }
 
 func (h *host) createProject(subscription string) error {
@@ -420,5 +431,27 @@ func TestAStudioInvoicedByHandLapses(t *testing.T) {
 	// Paying on day 25, while read-only, moves the due date to the next renewal.
 	if st := policy.At(due.AddDate(0, 1, 0), due.Add(25*day)); st.Block != 0 || st.Stage != "active" {
 		t.Errorf("after paying, %+v", st)
+	}
+}
+
+func TestASubscriptionGivenASecondPriceIsAcknowledged(t *testing.T) {
+	f, c := newFakeStripe(t, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	h := newHost(f, c)
+	sub, err := c.CreateSubscription(context.Background(), billing.SubscriptionParams{Customer: "cus_1", Price: "price_seat", Quantity: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.receive(t, f.event(sub.ID, "active", false))
+
+	f.mu.Lock()
+	items := f.subs[sub.ID]["items"].(map[string]any)
+	items["data"] = append(items["data"].([]map[string]any), map[string]any{"id": "si_addon", "quantity": 1, "price": map[string]any{"id": "price_addon"}})
+	f.mu.Unlock()
+
+	if status, err := h.handle(f.event(sub.ID, "active", false)); status != http.StatusOK {
+		t.Errorf("answered %d (%v): Stripe would send it again for days, and fail the same way each time", status, err)
+	}
+	if h.latest[sub.ID].Quantity != 1 {
+		t.Errorf("stored %+v, want what was stored before the second price", h.latest[sub.ID])
 	}
 }

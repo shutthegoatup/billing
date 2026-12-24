@@ -130,9 +130,9 @@ func (c *Client) Invoices(ctx context.Context, subscription, after string, limit
 			Currency:    strings.ToUpper(inv.Currency),
 			HostedURL:   inv.HostedURL,
 			PDF:         inv.PDF,
-			Created:     time.Unix(inv.Created, 0).UTC(),
-			PeriodStart: time.Unix(inv.PeriodStart, 0).UTC(),
-			PeriodEnd:   time.Unix(inv.PeriodEnd, 0).UTC(),
+			Created:     unixTime(inv.Created),
+			PeriodStart: unixTime(inv.PeriodStart),
+			PeriodEnd:   unixTime(inv.PeriodEnd),
 		})
 	}
 	return out, page.HasMore, nil

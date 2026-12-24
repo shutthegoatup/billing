@@ -68,6 +68,8 @@ func TestParseRefuses(t *testing.T) {
 		{"another secret", updated, fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), sign("whsec_b", signedAt, updated)), signedAt, ErrBadSignature},
 		{"a changed body", updated + " ", fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), good), signedAt, ErrBadSignature},
 		{"a changed timestamp", updated, fmt.Sprintf("t=%d,v1=%s", signedAt.Unix()+1, good), signedAt, ErrBadSignature},
+		{"a forgery claiming to be old", updated, fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), sign("whsec_b", signedAt, updated)), signedAt.Add(time.Hour), ErrBadSignature},
+		{"exactly at the tolerance", updated, fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), good), signedAt.Add(DefaultTolerance), nil},
 		{"a replay", updated, fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), good), signedAt.Add(DefaultTolerance + time.Second), ErrStale},
 		{"from the future", updated, fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), good), signedAt.Add(-DefaultTolerance - time.Second), ErrStale},
 	}

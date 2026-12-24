@@ -24,6 +24,9 @@
 //	}
 //	if e.IsSubscription() {
 //		sub, err := c.Refresh(ctx, e)
+//		if errors.Is(err, billing.ErrNotOneItem) {
+//			return nil // 200: not a shape this package reads, and sending it again won't change that
+//		}
 //		if err != nil {
 //			return err // 500: Stripe will send it again
 //		}

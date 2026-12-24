@@ -47,6 +47,8 @@ type Error struct {
 	Param      string `json:"param"`
 	Message    string `json:"message"`
 	RequestID  string `json:"-"`
+
+	shouldRetry string
 }
 
 // Error is the status, Stripe's code and its message.
@@ -61,17 +63,35 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("stripe: %d: %s", e.HTTPStatus, msg)
 }
 
-// Retryable reports whether the same request, with the same idempotency key, may succeed
-// if sent again: a conflict, a rate limit or a fault on Stripe's side.
-func (e *Error) Retryable() bool {
-	return e.HTTPStatus == http.StatusConflict || e.HTTPStatus == http.StatusTooManyRequests ||
-		e.HTTPStatus >= 500
+// Retryable reports whether sending the same request again, with the same idempotency key,
+// may succeed with nothing else changed: the request got no answer, or Stripe's answer was
+// a conflict, a rate limit or a fault of its own. Stripe's Stripe-Should-Retry header, when
+// it sends one, decides instead.
+func Retryable(err error) bool {
+	if e, ok := errors.AsType[*Error](err); ok {
+		switch e.shouldRetry {
+		case "true":
+			return true
+		case "false":
+			return false
+		}
+		return e.HTTPStatus == http.StatusConflict || e.HTTPStatus == http.StatusTooManyRequests ||
+			e.HTTPStatus >= 500
+	}
+	_, ok := errors.AsType[*noAnswer](err)
+	return ok
 }
+
+// noAnswer is a request that failed before Stripe answered it, so it may have been done.
+type noAnswer struct{ err error }
+
+func (e *noAnswer) Error() string { return e.err.Error() }
+func (e *noAnswer) Unwrap() error { return e.err }
 
 // IsNotFound reports whether err is Stripe saying the object does not exist.
 func IsNotFound(err error) bool {
-	var e *Error
-	return errors.As(err, &e) && e.HTTPStatus == http.StatusNotFound
+	e, ok := errors.AsType[*Error](err)
+	return ok && e.HTTPStatus == http.StatusNotFound
 }
 
 func (c *Client) do(ctx context.Context, method, path string, form url.Values, idempotencyKey string, out any) error {
@@ -114,12 +134,12 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, i
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("stripe: %s %s: %w", method, path, err)
+		return &noAnswer{fmt.Errorf("stripe: %s %s: %w", method, path, err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
 	if err != nil {
-		return fmt.Errorf("stripe: %s %s: reading response: %w", method, path, err)
+		return &noAnswer{fmt.Errorf("stripe: %s %s: reading response: %w", method, path, err)}
 	}
 	if resp.StatusCode >= 300 {
 		var wrapped struct {
@@ -129,6 +149,7 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, i
 		e := wrapped.Error
 		e.HTTPStatus = resp.StatusCode
 		e.RequestID = resp.Header.Get("Request-Id")
+		e.shouldRetry = resp.Header.Get("Stripe-Should-Retry")
 		return &e
 	}
 	if out == nil {

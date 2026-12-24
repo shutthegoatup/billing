@@ -21,10 +21,14 @@ const DefaultTolerance = 5 * time.Minute
 var (
 	// ErrNoSecret is a [Webhook] with no secrets, or an empty one, such as from an unset
 	// environment variable: an empty key is one anyone can sign with.
-	ErrNoSecret     = errors.New("stripe webhook: a signing secret is missing")
-	ErrNoSignature  = errors.New("stripe webhook: no signature")
+	ErrNoSecret = errors.New("stripe webhook: a signing secret is missing")
+	// ErrNoSignature is a Stripe-Signature header without a timestamp or a v1 signature.
+	ErrNoSignature = errors.New("stripe webhook: no signature")
+	// ErrBadSignature is a body that none of the secrets signed.
 	ErrBadSignature = errors.New("stripe webhook: signature does not match")
-	ErrStale        = errors.New("stripe webhook: timestamp outside tolerance")
+	// ErrStale is a signed body whose timestamp is further from now than the tolerance,
+	// such as one replayed.
+	ErrStale = errors.New("stripe webhook: timestamp outside tolerance")
 	// ErrNotSubscription is an event that is not about a subscription.
 	ErrNotSubscription = errors.New("stripe webhook: not a subscription event")
 )
@@ -97,6 +101,23 @@ func (w Webhook) verify(body []byte, header string) error {
 	if ts == 0 || len(sigs) == 0 {
 		return ErrNoSignature
 	}
+	for _, secret := range w.Secrets {
+		mac := hmac.New(sha256.New, []byte(secret))
+		_, _ = fmt.Fprintf(mac, "%d.", ts)
+		_, _ = mac.Write(body)
+		want := mac.Sum(nil)
+		for _, sig := range sigs {
+			if hmac.Equal(want, sig) {
+				return w.fresh(ts)
+			}
+		}
+	}
+	return ErrBadSignature
+}
+
+// fresh checks the timestamp only once it is known to be Stripe's, so a forgery is reported
+// as one however old it claims to be.
+func (w Webhook) fresh(ts int64) error {
 	now := time.Now
 	if w.Now != nil {
 		now = w.Now
@@ -105,21 +126,10 @@ func (w Webhook) verify(body []byte, header string) error {
 	if tolerance <= 0 {
 		tolerance = DefaultTolerance
 	}
-	if age := now().Sub(time.Unix(ts, 0)).Abs(); age > tolerance {
+	if now().Sub(time.Unix(ts, 0)).Abs() > tolerance {
 		return ErrStale
 	}
-	for _, secret := range w.Secrets {
-		mac := hmac.New(sha256.New, []byte(secret))
-		_, _ = fmt.Fprintf(mac, "%d.", ts)
-		_, _ = mac.Write(body)
-		want := mac.Sum(nil)
-		for _, sig := range sigs {
-			if hmac.Equal(want, sig) {
-				return nil
-			}
-		}
-	}
-	return ErrBadSignature
+	return nil
 }
 
 // IsSubscription reports whether the event is about a subscription, such as
