@@ -1,0 +1,66 @@
+package entitlement_test
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"time"
+
+	"github.com/shutthegoatup/billing/entitlement"
+)
+
+func ExamplePolicy_At() {
+	const day = 24 * time.Hour
+	invoiced := entitlement.Policy{
+		{Name: "grace"},
+		{Name: "read_only", After: 7 * day, Block: entitlement.BlockChanges},
+		{Name: "locked", After: 37 * day, Block: entitlement.BlockChanges | entitlement.BlockPlan},
+	}
+	due := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	for _, days := range []int{-1, 0, 7, 37} {
+		st := invoiced.At(due, due.Add(time.Duration(days)*day))
+		next := "-"
+		if st.Next != nil {
+			next = st.Next.Format(time.DateOnly)
+		}
+		fmt.Printf("day %3d: %-9s reads %-5v writes %-5v next %s\n", days, st.Stage, st.Allows(false), st.Allows(true), next)
+	}
+	// Output:
+	// day  -1: active    reads true  writes true  next 2026-03-01
+	// day   0: grace     reads true  writes true  next 2026-03-08
+	// day   7: read_only reads true  writes false next 2026-04-07
+	// day  37: locked    reads false writes false next -
+}
+
+func ExampleDenial() {
+	createWorkspace := func(workspaces, limit int64) error {
+		if workspaces >= limit {
+			return entitlement.Limit("workspaces", limit, workspaces)
+		}
+		return nil
+	}
+
+	err := fmt.Errorf("creating a workspace: %w", createWorkspace(3, 3))
+	if d, ok := entitlement.As(err); ok {
+		rec := httptest.NewRecorder()
+		d.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/workspaces", nil))
+		fmt.Println(rec.Code, rec.Header().Get("Content-Type"))
+		fmt.Println(rec.Body.String())
+	}
+	// Output:
+	// 402 application/problem+json
+	// {"type":"https://shutthegoatup.com/problems/not-entitled","title":"Not entitled","status":402,"detail":"your plan's workspaces limit of 3 is reached","reason":"limit","feature":"workspaces","limit":3,"used":3}
+}
+
+func ExampleStanding_Check() {
+	readOnly := entitlement.Standing{Stage: "read_only", Block: entitlement.BlockChanges}
+	fmt.Println(readOnly.Check(false))
+
+	err := readOnly.Check(true)
+	var d *entitlement.Denial
+	fmt.Println(errors.As(err, &d), d.Reason, err)
+	// Output:
+	// <nil>
+	// true standing your account is read_only until it is paid
+}
