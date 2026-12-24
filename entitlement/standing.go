@@ -40,7 +40,7 @@ type Standing struct {
 	Next time.Time
 }
 
-// Blocks reports whether b is blocked.
+// Blocks reports whether any of b is blocked.
 func (s Standing) Blocks(b Block) bool { return s.Block&b != 0 }
 
 // Allows reports whether a request is allowed: a write needs changes unblocked, and any

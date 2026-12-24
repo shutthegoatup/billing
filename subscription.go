@@ -13,7 +13,9 @@ import (
 	"github.com/shutthegoatup/billing/entitlement"
 )
 
-// SubscriptionStatus is a Stripe subscription's status. Stripe moves it; the README's table says how.
+// SubscriptionStatus is a Stripe subscription's status. Stripe moves it, as
+// https://docs.stripe.com/billing/subscriptions/overview#subscription-statuses describes,
+// and [Subscription.Standing] says what each allows.
 type SubscriptionStatus string
 
 // The statuses a subscription can have.
@@ -133,9 +135,9 @@ func unixTime(sec int64) time.Time {
 
 // SubscriptionParams is what [Client.CreateSubscription] asks Stripe for.
 type SubscriptionParams struct {
-	Customer string
-	Price    string
-	Quantity int
+	CustomerID string
+	PriceID    string
+	Quantity   int
 	// TrialEnd, when set, starts the subscription trialing until then.
 	TrialEnd time.Time
 	// Metadata should name the host's own subscription and tenant, so a webhook can be
@@ -153,8 +155,8 @@ func (c *Client) CreateSubscription(ctx context.Context, p SubscriptionParams) (
 		return Subscription{}, fmt.Errorf("billing: quantity %d is less than 1", p.Quantity)
 	}
 	form := url.Values{
-		"customer":           {p.Customer},
-		"items[0][price]":    {p.Price},
+		"customer":           {p.CustomerID},
+		"items[0][price]":    {p.PriceID},
 		"items[0][quantity]": {strconv.Itoa(p.Quantity)},
 	}
 	if !p.TrialEnd.IsZero() {

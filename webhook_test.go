@@ -28,7 +28,7 @@ func TestParseAcceptsAndReadsASignedEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if e.ID != "evt_1" || !e.IsSubscription() || !e.Created.Equal(signedAt) {
-		t.Errorf("event %+v", e)
+		t.Errorf("Parse = %+v, want evt_1, a subscription event, created at %v", e, signedAt)
 	}
 	s, err := e.Subscription()
 	if err != nil {

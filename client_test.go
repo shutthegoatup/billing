@@ -23,7 +23,7 @@ func TestRequestFailures(t *testing.T) {
 			name:   "no API key",
 			client: func(base string) *Client { return &Client{BaseURL: base} },
 			check: func(t *testing.T, err error) {
-				if err == nil || !strings.Contains(err.Error(), "no API key") {
+				if !errors.Is(err, errNoAPIKey) {
 					t.Errorf("err = %v", err)
 				}
 			},
@@ -198,6 +198,20 @@ func TestRetryable(t *testing.T) {
 	unreachable.Close()
 	_, noAnswer := (&Client{APIKey: "sk_test", BaseURL: unreachable.URL}).GetSubscription(t.Context(), "sub_1")
 
+	// A create sent without an idempotency key may have been done, so it is not repeated.
+	unkeyed := func(base string) error {
+		_, err := (&Client{APIKey: "sk_test", BaseURL: base}).CreateCustomer(t.Context(), CustomerParams{Name: "x"})
+		return err
+	}
+	keyed := func(base string) error {
+		_, err := (&Client{APIKey: "sk_test", BaseURL: base}).CreateCustomer(t.Context(), CustomerParams{Name: "x", IdempotencyKey: "org_1"})
+		return err
+	}
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }))
+	defer failing.Close()
+	untrusted := httptest.NewTLSServer(http.NotFoundHandler())
+	defer untrusted.Close()
+
 	canceledCtx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, canceled := (&Client{APIKey: "sk_test", BaseURL: unreachable.URL}).GetSubscription(canceledCtx, "sub_1")
@@ -225,6 +239,12 @@ func TestRetryable(t *testing.T) {
 		{"a bad request Stripe says to retry", answered(400, "true"), true},
 		{"a fault Stripe says not to retry", answered(503, "false"), false},
 		{"no answer", noAnswer, true},
+		{"no answer to a create without a key", unkeyed(unreachable.URL), false},
+		{"no answer to a create with a key", keyed(unreachable.URL), true},
+		{"a fault on Stripe's side, to a create without a key", unkeyed(failing.URL), false},
+		{"a fault on Stripe's side, to a create with a key", keyed(failing.URL), true},
+		{"a certificate that does not verify", keyed(untrusted.URL), false},
+		{"a BaseURL with no scheme", keyed("api.stripe.com"), false},
 		{"an answer that is not a subscription", ErrNotOneItem, false},
 		{"another error", errors.New("boom"), false},
 		{"no error", nil, false},

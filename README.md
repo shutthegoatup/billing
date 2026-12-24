@@ -9,7 +9,7 @@ The Stripe Billing side of charging for a product, for Go.
   with the proration you choose, cancel now or at the period's end.
 - The customer portal, or only its card-update flow.
 - A subscription's invoices, a page at a time.
-- Webhooks: signature checks with replay protection and rolled secrets, and subscription
+- Webhooks: signature checks, a five-minute window against replays, and rolled secrets, and subscription
   events read whichever side of Stripe's 2025-03-31.basil change the endpoint is on.
 - `entitlement`: what a tenant's billing blocks now (nothing, changes, or the plan), from a
   Stripe subscription or from stages after an unpaid due date; and one 402 problem for every
@@ -39,7 +39,7 @@ customer, err := c.CreateCustomer(ctx, billing.CustomerParams{
 	Name: org.Name, Email: owner.Email, IdempotencyKey: "org:" + org.ID,
 })
 sub, err := c.CreateSubscription(ctx, billing.SubscriptionParams{
-	Customer: customer, Price: seatPrice, Quantity: members,
+	CustomerID: customer, PriceID: seatPrice, Quantity: members,
 	Metadata:       map[string]string{"org": org.ID},
 	IdempotencyKey: "subscription:" + org.ID,
 })
@@ -129,8 +129,9 @@ A standing is worked out when it is asked for, never stored, so it cannot go sta
 should happen as a stage begins, such as an email saying the account is now read-only, is
 a job scheduled for `Standing.Next`, which works the standing out again when it runs.
 
-`BlockPlan` means the paid plan grants nothing; the product decides whether that is its
-free plan or a locked account. A `Denial` is an error and an `http.Handler`, written as an
+`BlockPlan` means the paid plan grants nothing. `Check` treats that as a locked account and
+refuses even reads; a product with a free plan to fall back to asks
+`Blocks(entitlement.BlockPlan)` first and checks the free plan's limits instead. A `Denial` is an error and an `http.Handler`, written as an
 RFC 9457 problem with status 402. Find one in an error chain with
 `errors.AsType[*entitlement.Denial](err)`:
 

@@ -34,7 +34,7 @@ func TestStandingGrantsWhileStripeRetries(t *testing.T) {
 	}
 }
 
-func TestDecodeReadsThePeriodStartEitherSideOfBasil(t *testing.T) {
+func TestDecodeReadsThePeriodEndEitherSideOfBasil(t *testing.T) {
 	cases := map[string]string{
 		"basil, on the item": `{"id":"sub_1","customer":"cus_1","status":"active","created":1700000000,
 			"items":{"data":[{"id":"si_1","quantity":7,"current_period_end":1767225600,"price":{"id":"price_1"}}]}}`,
@@ -108,7 +108,7 @@ func TestCreateSubscription(t *testing.T) {
 	c, got := stripeServer(t, 200, oneItem)
 	trial := time.Unix(1767225600, 0)
 	s, err := c.CreateSubscription(t.Context(), SubscriptionParams{
-		Customer: "cus_1", Price: "price_seat", Quantity: 6, TrialEnd: trial,
+		CustomerID: "cus_1", PriceID: "price_seat", Quantity: 6, TrialEnd: trial,
 		Metadata: map[string]string{"org": "42"}, IdempotencyKey: "sub-ours",
 	})
 	if err != nil {
@@ -176,7 +176,7 @@ func TestQuantityBelowOneIsRefusedBeforeStripeIsAsked(t *testing.T) {
 	}
 }
 
-func TestCancelAtPeriodEndAndResume(t *testing.T) {
+func TestCancelAtPeriodEndAndKeepRenewing(t *testing.T) {
 	c, got := stripeServer(t, 200, oneItem)
 	if _, err := c.CancelSubscriptionAtPeriodEnd(t.Context(), "sub_1"); err != nil {
 		t.Fatal(err)
@@ -188,7 +188,7 @@ func TestCancelAtPeriodEndAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.form.Get("cancel_at_period_end") != "false" {
-		t.Errorf("resume sent %v", got.form)
+		t.Errorf("KeepRenewing sent %v, want cancel_at_period_end=false", got.form)
 	}
 }
 
@@ -206,14 +206,14 @@ func TestStripeErrors(t *testing.T) {
 	c, _ = stripeServer(t, 503, `not json`)
 	_, err = c.GetSubscription(t.Context(), "sub_1")
 	if _, ok := errors.AsType[*Error](err); !ok || !Retryable(err) {
-		t.Errorf("a 503 is not temporary: %v", err)
+		t.Errorf("Retryable(%v) = false, want true for a 503", err)
 	}
 }
 
 func TestInvoices(t *testing.T) {
 	c, got := stripeServer(t, 200, `{"has_more":true,"data":[{"id":"in_1","status":"paid","total":2500,
 		"currency":"gbp","hosted_invoice_url":"https://h","created":1767225600}]}`)
-	inv, more, err := c.Invoices(t.Context(), InvoiceParams{Subscription: "sub_1", After: "in_0", Limit: 500})
+	inv, more, err := c.Invoices(t.Context(), InvoiceParams{SubscriptionID: "sub_1", After: "in_0", Limit: 500})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,9 +226,15 @@ func TestInvoices(t *testing.T) {
 	}
 }
 
+func TestInvoicesNeedASubscription(t *testing.T) {
+	if _, _, err := refusingServer(t).Invoices(t.Context(), InvoiceParams{}); err == nil {
+		t.Error("listed invoices with no subscription, which Stripe answers with every customer's")
+	}
+}
+
 func TestInvoicesWithNoLimitLeaveItToStripe(t *testing.T) {
 	c, got := stripeServer(t, 200, `{"data":[]}`)
-	if _, _, err := c.Invoices(t.Context(), InvoiceParams{Subscription: "sub_1"}); err != nil {
+	if _, _, err := c.Invoices(t.Context(), InvoiceParams{SubscriptionID: "sub_1"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, sent := got.form["limit"]; sent {
@@ -238,7 +244,7 @@ func TestInvoicesWithNoLimitLeaveItToStripe(t *testing.T) {
 
 func TestPortalCardOnly(t *testing.T) {
 	c, got := stripeServer(t, 200, `{"url":"https://billing.stripe.com/p/session"}`)
-	u, err := c.CardUpdateURL(t.Context(), "cus_1", "https://app/billing")
+	u, err := c.CreatePortalSession(t.Context(), PortalParams{CustomerID: "cus_1", ReturnURL: "https://app/billing", CardOnly: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,14 +339,14 @@ func TestCancelNow(t *testing.T) {
 
 func TestPortalWithEverything(t *testing.T) {
 	c, got := stripeServer(t, 200, `{"url":"https://billing.stripe.com/p/session"}`)
-	if _, err := c.PortalURL(t.Context(), "cus_1", "https://app/billing"); err != nil {
+	if _, err := c.CreatePortalSession(t.Context(), PortalParams{CustomerID: "cus_1", ReturnURL: "https://app/billing"}); err != nil {
 		t.Fatal(err)
 	}
 	if got.form.Has("flow_data[type]") || got.form.Get("return_url") != "https://app/billing" {
 		t.Errorf("sent %v", got.form)
 	}
 	c, _ = stripeServer(t, 500, ``)
-	if _, err := c.PortalURL(t.Context(), "cus_1", "https://app/billing"); err == nil {
+	if _, err := c.CreatePortalSession(t.Context(), PortalParams{CustomerID: "cus_1", ReturnURL: "https://app/billing"}); err == nil {
 		t.Error("no error")
 	}
 }

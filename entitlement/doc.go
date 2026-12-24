@@ -2,10 +2,13 @@
 // refuses what it does not.
 //
 // A [Standing] is what billing blocks: nothing, changes (the tenant may read but not
-// write), or the plan itself (it grants nothing, and the product falls back to its free
-// plan or locks the tenant out, as it chooses). It comes from a provider, such as
-// [github.com/shutthegoatup/billing.Subscription.Standing], or from a [Policy] of stages after an unpaid due date for
-// a tenant invoiced by hand.
+// write), or the plan itself (it grants nothing). It comes from a provider, such as
+// [github.com/shutthegoatup/billing.Subscription.Standing], or from a [Policy] of stages
+// after an unpaid due date for a tenant invoiced by hand.
+//
+// [Standing.Check] treats a blocked plan as a locked account and refuses even reads. A
+// product with a free plan to fall back to asks [Standing.Blocks] for [BlockPlan] first,
+// and checks what the free plan allows instead.
 //
 // What each plan includes stays in the product. When the product refuses a request because
 // of the plan, its standing or a limit, it returns a [Denial], which every product writes

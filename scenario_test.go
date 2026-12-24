@@ -238,7 +238,7 @@ func TestASeatSubscriptionsLife(t *testing.T) {
 	}
 
 	sub, err := c.CreateSubscription(ctx, billing.SubscriptionParams{
-		Customer: customer, Price: "price_seat", Quantity: 5, TrialEnd: start.Add(14 * 24 * time.Hour),
+		CustomerID: customer, PriceID: "price_seat", Quantity: 5, TrialEnd: start.Add(14 * 24 * time.Hour),
 		Metadata: map[string]string{"org": "42"}, IdempotencyKey: "subscription:42",
 	})
 	if err != nil {
@@ -304,7 +304,7 @@ func TestEventsDeliveredLateDoNotUndoLaterOnes(t *testing.T) {
 	ctx := t.Context()
 	stripe, c := newFakeStripe(t, time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
 	h := newHost(stripe, c)
-	sub, err := c.CreateSubscription(ctx, billing.SubscriptionParams{Customer: "cus_1", Price: "price_1", Quantity: 1})
+	sub, err := c.CreateSubscription(ctx, billing.SubscriptionParams{CustomerID: "cus_1", PriceID: "price_1", Quantity: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +327,7 @@ func TestEventsInOneSecondEndAtTheCurrentState(t *testing.T) {
 	ctx := t.Context()
 	stripe, c := newFakeStripe(t, time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
 	h := newHost(stripe, c)
-	sub, err := c.CreateSubscription(ctx, billing.SubscriptionParams{Customer: "cus_1", Price: "price_1", Quantity: 1})
+	sub, err := c.CreateSubscription(ctx, billing.SubscriptionParams{CustomerID: "cus_1", PriceID: "price_1", Quantity: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +348,7 @@ func TestEventsInOneSecondEndAtTheCurrentState(t *testing.T) {
 // whole seconds, so it cannot order two events in one.
 func TestTheNewestSnapshotCannotOrderASecond(t *testing.T) {
 	stripe, c := newFakeStripe(t, time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
-	sub, err := c.CreateSubscription(t.Context(), billing.SubscriptionParams{Customer: "cus_1", Price: "price_1", Quantity: 1})
+	sub, err := c.CreateSubscription(t.Context(), billing.SubscriptionParams{CustomerID: "cus_1", PriceID: "price_1", Quantity: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +395,7 @@ func TestRefreshNeedsASubscriptionEvent(t *testing.T) {
 func TestAReplayedEventIsRefused(t *testing.T) {
 	stripe, c := newFakeStripe(t, time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
 	h := newHost(stripe, c)
-	sub, err := c.CreateSubscription(t.Context(), billing.SubscriptionParams{Customer: "cus_1", Price: "price_1", Quantity: 1})
+	sub, err := c.CreateSubscription(t.Context(), billing.SubscriptionParams{CustomerID: "cus_1", PriceID: "price_1", Quantity: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +440,7 @@ func TestAStudioInvoicedByHandLapses(t *testing.T) {
 func TestASubscriptionGivenASecondPriceIsAcknowledged(t *testing.T) {
 	f, c := newFakeStripe(t, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	h := newHost(f, c)
-	sub, err := c.CreateSubscription(t.Context(), billing.SubscriptionParams{Customer: "cus_1", Price: "price_seat", Quantity: 1})
+	sub, err := c.CreateSubscription(t.Context(), billing.SubscriptionParams{CustomerID: "cus_1", PriceID: "price_seat", Quantity: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -21,16 +21,16 @@ const DefaultTolerance = 5 * time.Minute
 var (
 	// ErrNoSecret is a [Webhook] with no secrets, or an empty one, such as from an unset
 	// environment variable: an empty key is one anyone can sign with.
-	ErrNoSecret = errors.New("billing: webhook a signing secret is missing")
+	ErrNoSecret = errors.New("billing: webhook: a signing secret is missing")
 	// ErrNoSignature is a Stripe-Signature header without a timestamp or a v1 signature.
-	ErrNoSignature = errors.New("billing: webhook no signature")
+	ErrNoSignature = errors.New("billing: webhook: no signature")
 	// ErrBadSignature is a body that none of the secrets signed.
-	ErrBadSignature = errors.New("billing: webhook signature does not match")
+	ErrBadSignature = errors.New("billing: webhook: signature does not match")
 	// ErrStale is a signed body whose timestamp is further from now than the tolerance,
 	// such as one replayed.
-	ErrStale = errors.New("billing: webhook timestamp outside tolerance")
+	ErrStale = errors.New("billing: webhook: timestamp outside tolerance")
 	// ErrNotSubscription is an event that is not about a subscription.
-	ErrNotSubscription = errors.New("billing: webhook not a subscription event")
+	ErrNotSubscription = errors.New("billing: webhook: not a subscription event")
 )
 
 // Webhook verifies and reads the events Stripe sends to one endpoint.
@@ -38,7 +38,7 @@ type Webhook struct {
 	// Secrets are the endpoint's signing secrets (whsec_…). While a secret is being rolled
 	// both are valid, and an event signed with either is accepted.
 	Secrets []string
-	// Tolerance defaults to [DefaultTolerance].
+	// Tolerance is [DefaultTolerance] when zero or negative.
 	Tolerance time.Duration
 	// Now returns the time a signature's timestamp is checked against. If nil, it is
 	// time.Now. Verify an event as it arrives, before queueing any work for it: a signature
@@ -55,7 +55,7 @@ type Event struct {
 	Object     json.RawMessage
 }
 
-// Parse checks that body was signed by Stripe recently, from header, its Stripe-Signature
+// Parse checks that body was signed by Stripe recently, from the request's Stripe-Signature
 // header, and reads it. Pass the body exactly as it arrived: any change breaks the signature.
 func (w Webhook) Parse(body []byte, header string) (Event, error) {
 	if err := w.verify(body, header); err != nil {

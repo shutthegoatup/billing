@@ -29,8 +29,8 @@ func ExampleClient_CreateSubscription() {
 	c := &billing.Client{APIKey: "sk_test_…", BaseURL: stripe.URL}
 
 	sub, err := c.CreateSubscription(context.Background(), billing.SubscriptionParams{
-		Customer:       "cus_1",
-		Price:          "price_seat",
+		CustomerID:     "cus_1",
+		PriceID:        "price_seat",
 		Quantity:       6,
 		Metadata:       map[string]string{"org": "42"},
 		IdempotencyKey: "subscription:42",

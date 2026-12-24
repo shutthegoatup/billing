@@ -2,6 +2,7 @@ package billing
 
 import (
 	"context"
+	"errors"
 	"iter"
 	"net/http"
 	"net/url"
@@ -38,25 +39,25 @@ func (c *Client) CreateCustomer(ctx context.Context, p CustomerParams) (string, 
 	return out.ID, nil
 }
 
-// PortalURL returns a customer portal session for the customer, who comes back to
-// returnURL.
-func (c *Client) PortalURL(ctx context.Context, customer, returnURL string) (string, error) {
-	return c.portal(ctx, url.Values{"customer": {customer}, "return_url": {returnURL}})
+// PortalParams is the customer portal session [Client.CreatePortalSession] asks for.
+type PortalParams struct {
+	CustomerID string
+	// ReturnURL is where the customer is sent back to.
+	ReturnURL string
+	// CardOnly limits the session to taking a new card, which later invoices are charged
+	// to, and sends the customer back once it is taken.
+	CardOnly bool
 }
 
-// CardUpdateURL returns a customer portal session that only takes a new card, which later
-// invoices are charged to, and then sends the customer back to returnURL.
-func (c *Client) CardUpdateURL(ctx context.Context, customer, returnURL string) (string, error) {
-	return c.portal(ctx, url.Values{
-		"customer":                          {customer},
-		"return_url":                        {returnURL},
-		"flow_data[type]":                   {"payment_method_update"},
-		"flow_data[after_completion][type]": {"redirect"},
-		"flow_data[after_completion][redirect][return_url]": {returnURL},
-	})
-}
-
-func (c *Client) portal(ctx context.Context, form url.Values) (string, error) {
+// CreatePortalSession starts a customer portal session and returns the URL to send the
+// customer to.
+func (c *Client) CreatePortalSession(ctx context.Context, p PortalParams) (sessionURL string, err error) {
+	form := url.Values{"customer": {p.CustomerID}, "return_url": {p.ReturnURL}}
+	if p.CardOnly {
+		form.Set("flow_data[type]", "payment_method_update")
+		form.Set("flow_data[after_completion][type]", "redirect")
+		form.Set("flow_data[after_completion][redirect][return_url]", p.ReturnURL)
+	}
 	var out struct {
 		URL string `json:"url"`
 	}
@@ -79,7 +80,8 @@ const (
 )
 
 // Invoice is an invoice as Stripe has it. Amount is its total in the currency's minor
-// unit, whether or not it is paid yet.
+// unit, whether or not it is paid yet, and Currency is its ISO 4217 code in upper case,
+// such as GBP.
 type Invoice struct {
 	ID          string
 	Status      InvoiceStatus
@@ -96,17 +98,22 @@ const maxPage = 100
 
 // InvoiceParams is the page of a subscription's invoices [Client.Invoices] asks for.
 type InvoiceParams struct {
-	Subscription string
+	SubscriptionID string
 	// After is the id of the invoice the previous page ended on, or empty for the first.
 	After string
-	// Limit is at most 100. Zero leaves it to Stripe's default, 10.
+	// Limit is how many to return: zero leaves it to Stripe's default, 10, and more than
+	// 100 is 100.
 	Limit int
 }
 
 // Invoices returns a page of a subscription's invoices, newest first, and whether more
 // follow.
-func (c *Client) Invoices(ctx context.Context, p InvoiceParams) ([]Invoice, bool, error) {
-	form := url.Values{"subscription": {p.Subscription}}
+func (c *Client) Invoices(ctx context.Context, p InvoiceParams) (invoices []Invoice, more bool, err error) {
+	// Without it Stripe lists every customer's invoices.
+	if p.SubscriptionID == "" {
+		return nil, false, errors.New("billing: no subscription id")
+	}
+	form := url.Values{"subscription": {p.SubscriptionID}}
 	if p.Limit > 0 {
 		form.Set("limit", strconv.Itoa(min(p.Limit, maxPage)))
 	}
@@ -153,7 +160,7 @@ func (c *Client) AllInvoices(ctx context.Context, subscription string) iter.Seq2
 	return func(yield func(Invoice, error) bool) {
 		after := ""
 		for {
-			page, more, err := c.Invoices(ctx, InvoiceParams{Subscription: subscription, After: after, Limit: maxPage})
+			page, more, err := c.Invoices(ctx, InvoiceParams{SubscriptionID: subscription, After: after, Limit: maxPage})
 			if err != nil {
 				yield(Invoice{}, err)
 				return

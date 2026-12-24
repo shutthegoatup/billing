@@ -30,7 +30,7 @@ func TestEveryRequestIsOneStripeAccepts(t *testing.T) {
 	}
 
 	sub, err := c.CreateSubscription(ctx, SubscriptionParams{
-		Customer: customer, Price: "price_1", Quantity: 6, TrialEnd: time.Now().Add(14 * 24 * time.Hour),
+		CustomerID: customer, PriceID: "price_1", Quantity: 6, TrialEnd: time.Now().Add(14 * 24 * time.Hour),
 		Metadata: map[string]string{"org": "42"}, IdempotencyKey: "subscription:42",
 	})
 	if err != nil {
@@ -53,12 +53,18 @@ func TestEveryRequestIsOneStripeAccepts(t *testing.T) {
 		"CancelAtPeriodEnd": func() error { _, err := c.CancelSubscriptionAtPeriodEnd(ctx, sub.ID); return err },
 		"KeepRenewing":      func() error { _, err := c.KeepRenewing(ctx, sub.ID); return err },
 		"Cancel":            func() error { _, err := c.CancelSubscription(ctx, sub.ID); return err },
-		"PortalURL":         func() error { _, err := c.PortalURL(ctx, customer, "https://app.example/billing"); return err },
-		"CardUpdateURL": func() error {
-			_, err := c.CardUpdateURL(ctx, customer, "https://app.example/billing")
+		"CreatePortalSession": func() error {
+			_, err := c.CreatePortalSession(ctx, PortalParams{CustomerID: customer, ReturnURL: "https://app.example/billing"})
 			return err
 		},
-		"Invoices": func() error { _, _, err := c.Invoices(ctx, InvoiceParams{Subscription: sub.ID, Limit: 10}); return err },
+		"CreatePortalSession, card only": func() error {
+			_, err := c.CreatePortalSession(ctx, PortalParams{CustomerID: customer, ReturnURL: "https://app.example/billing", CardOnly: true})
+			return err
+		},
+		"Invoices": func() error {
+			_, _, err := c.Invoices(ctx, InvoiceParams{SubscriptionID: sub.ID, Limit: 10})
+			return err
+		},
 	}
 	for name, step := range steps {
 		t.Run(name, func(t *testing.T) {
