@@ -189,12 +189,12 @@ func (c *Client) CreateSubscription(ctx context.Context, p SubscriptionParams) (
 	if err := setMetadata(form, p.Metadata); err != nil {
 		return Subscription{}, err
 	}
-	return c.decodeSubscription(ctx, http.MethodPost, "/v1/subscriptions", form, p.IdempotencyKey)
+	return c.decodeSubscription(ctx, call{method: http.MethodPost, path: "/v1/subscriptions", form: form, idempotencyKey: p.IdempotencyKey})
 }
 
 // GetSubscription returns the subscription as Stripe has it now.
 func (c *Client) GetSubscription(ctx context.Context, id string) (Subscription, error) {
-	return c.subscription(ctx, http.MethodGet, id, nil, "")
+	return c.subscription(ctx, id, call{method: http.MethodGet})
 }
 
 // Proration is how Stripe charges for a change part-way through a period. The zero value
@@ -240,12 +240,12 @@ func (c *Client) SetQuantity(ctx context.Context, s Subscription, p QuantityPara
 	if p.Proration != "" {
 		form.Set("proration_behavior", string(p.Proration))
 	}
-	return c.subscription(ctx, http.MethodPost, s.ID, form, p.IdempotencyKey)
+	return c.subscription(ctx, s.ID, call{method: http.MethodPost, form: form, idempotencyKey: p.IdempotencyKey})
 }
 
 // CancelSubscription ends the subscription now.
 func (c *Client) CancelSubscription(ctx context.Context, id string) (Subscription, error) {
-	return c.subscription(ctx, http.MethodDelete, id, nil, "")
+	return c.subscription(ctx, id, call{method: http.MethodDelete})
 }
 
 // CancelSubscriptionAtPeriodEnd ends the subscription when its paid period runs out.
@@ -261,21 +261,22 @@ func (c *Client) KeepRenewing(ctx context.Context, id string) (Subscription, err
 
 func (c *Client) setCancelAtPeriodEnd(ctx context.Context, id string, cancel bool) (Subscription, error) {
 	form := url.Values{"cancel_at_period_end": {strconv.FormatBool(cancel)}}
-	return c.subscription(ctx, http.MethodPost, id, form, "")
+	return c.subscription(ctx, id, call{method: http.MethodPost, form: form, sets: true})
 }
 
 // subscription calls one subscription's endpoint. An empty id would name the collection,
 // where a GET lists subscriptions and a POST creates one.
-func (c *Client) subscription(ctx context.Context, method, id string, form url.Values, idempotencyKey string) (Subscription, error) {
+func (c *Client) subscription(ctx context.Context, id string, r call) (Subscription, error) {
 	if id == "" {
 		return Subscription{}, errors.New("billing: no subscription id")
 	}
-	return c.decodeSubscription(ctx, method, "/v1/subscriptions/"+url.PathEscape(id), form, idempotencyKey)
+	r.path = "/v1/subscriptions/" + url.PathEscape(id)
+	return c.decodeSubscription(ctx, r)
 }
 
-func (c *Client) decodeSubscription(ctx context.Context, method, path string, form url.Values, idempotencyKey string) (Subscription, error) {
+func (c *Client) decodeSubscription(ctx context.Context, r call) (Subscription, error) {
 	var raw stripeSubscription
-	if err := c.do(ctx, method, path, form, idempotencyKey, &raw); err != nil {
+	if err := c.do(ctx, r, &raw); err != nil {
 		return Subscription{}, err
 	}
 	return raw.decode()

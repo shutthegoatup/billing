@@ -50,8 +50,7 @@ type Error struct {
 	RequestID  string `json:"-"`
 
 	shouldRetry string
-	// changes is a POST: Stripe may have begun it, and saves a fault under its key.
-	changes bool
+	repeatable  bool
 }
 
 // Error is the status, Stripe's code and its message.
@@ -79,13 +78,13 @@ func (e *Error) Is(target error) bool {
 // may succeed with nothing else changed, and do it only once.
 //
 // Stripe's Stripe-Should-Retry header decides, when Stripe sends one. Otherwise a conflict
-// or a rate limit is retryable, since Stripe did nothing. A fault of Stripe's own is
-// retryable for a read or a cancel, but not for a change: Stripe may have begun it, and
-// answers its idempotency key with the same fault for a day. No answer at all, including
-// a request whose context ended, is retryable when Stripe does the request at most once:
-// a read, a cancel, or a change with an idempotency key. Retry it later with a live
-// context. A request that cannot reach Stripe as configured, such as one to a certificate
-// that does not verify, is not retryable.
+// or a rate limit is retryable, since Stripe did nothing. A fault of Stripe's own, or no
+// answer at all, including from a request whose context ended, is retryable when sending
+// the request twice does no more than sending it once: a read, a cancel, a change that
+// only sets something, or a change with an idempotency key, which Stripe answers with
+// its first reply. A change without a key, such as an unkeyed create, may already have
+// been made, so it is not. Retry later, with a live context. A request that cannot reach
+// Stripe as configured, such as to a certificate that does not verify, is not retryable.
 //
 // Stripe's own libraries retry a rate limit only when it is a lock timeout, because they
 // retry at once; a rate limit is retryable here after backing off.
@@ -98,7 +97,7 @@ func Retryable(err error) bool {
 			return false
 		}
 		return e.HTTPStatus == http.StatusConflict || e.HTTPStatus == http.StatusTooManyRequests ||
-			e.HTTPStatus >= 500 && !e.changes
+			e.HTTPStatus >= 500 && e.repeatable
 	}
 	_, ok := errors.AsType[*noAnswer](err)
 	return ok
@@ -139,7 +138,18 @@ func isLoopback(host string) bool {
 
 var errNoAPIKey = errors.New("billing: no API key")
 
-func (c *Client) do(ctx context.Context, method, path string, form url.Values, idempotencyKey string, out any) error {
+// call is one request to Stripe.
+type call struct {
+	method, path   string
+	form           url.Values
+	idempotencyKey string
+	// sets is a change that comes out the same however often it is made, such as
+	// setting a flag.
+	sets bool
+}
+
+func (c *Client) do(ctx context.Context, r call, out any) error {
+	method, path, form, idempotencyKey := r.method, r.path, r.form, r.idempotencyKey
 	if c.APIKey == "" {
 		return errNoAPIKey
 	}
@@ -150,7 +160,7 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, i
 	if err := checkBaseURL(base); err != nil {
 		return err
 	}
-	repeatable := method != http.MethodPost || idempotencyKey != ""
+	repeatable := method != http.MethodPost || idempotencyKey != "" || r.sets
 	target := base + path
 	var body io.Reader
 	if method == http.MethodGet || method == http.MethodDelete {
@@ -199,7 +209,7 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, i
 		e.HTTPStatus = resp.StatusCode
 		e.RequestID = resp.Header.Get("Request-Id")
 		e.shouldRetry = resp.Header.Get("Stripe-Should-Retry")
-		e.changes = method == http.MethodPost
+		e.repeatable = repeatable
 		return &e
 	}
 	if out == nil {

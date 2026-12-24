@@ -183,78 +183,112 @@ func TestAllInvoicesEndsOnAnError(t *testing.T) {
 }
 
 func TestRetryable(t *testing.T) {
-	answered := func(status int, shouldRetry string) error {
+	// Each kind of call, by whether sending it twice does more than sending it once.
+	calls := []struct {
+		name       string
+		repeatable bool
+		call       func(ctx context.Context, c *Client) error
+	}{
+		{"a read", true, func(ctx context.Context, c *Client) error { _, err := c.GetSubscription(ctx, "sub_1"); return err }},
+		{"a cancel", true, func(ctx context.Context, c *Client) error { _, err := c.CancelSubscription(ctx, "sub_1"); return err }},
+		{"setting cancel at period end", true, func(ctx context.Context, c *Client) error {
+			_, err := c.CancelSubscriptionAtPeriodEnd(ctx, "sub_1")
+			return err
+		}},
+		{"keeping it renewing", true, func(ctx context.Context, c *Client) error { _, err := c.KeepRenewing(ctx, "sub_1"); return err }},
+		{"a portal session", true, func(ctx context.Context, c *Client) error {
+			_, err := c.CreatePortalSession(ctx, PortalParams{CustomerID: "cus_1", ReturnURL: "https://app"})
+			return err
+		}},
+		{"a keyed create", true, func(ctx context.Context, c *Client) error {
+			_, err := c.CreateCustomer(ctx, CustomerParams{Name: "x", IdempotencyKey: "org_1"})
+			return err
+		}},
+		{"a keyed quantity change", true, func(ctx context.Context, c *Client) error {
+			_, err := c.SetQuantity(ctx, Subscription{ID: "sub_1", ItemID: "si_1"}, QuantityParams{Quantity: 2, IdempotencyKey: "seats:1"})
+			return err
+		}},
+		{"an unkeyed create", false, func(ctx context.Context, c *Client) error {
+			_, err := c.CreateCustomer(ctx, CustomerParams{Name: "x"})
+			return err
+		}},
+		{"an unkeyed quantity change", false, func(ctx context.Context, c *Client) error {
+			_, err := c.SetQuantity(ctx, Subscription{ID: "sub_1", ItemID: "si_1"}, QuantityParams{Quantity: 2})
+			return err
+		}},
+	}
+
+	answering := func(status int, shouldRetry string) string {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			if shouldRetry != "" {
 				w.Header().Set("Stripe-Should-Retry", shouldRetry)
 			}
 			w.WriteHeader(status)
 		}))
-		defer srv.Close()
-		_, err := (&Client{APIKey: "sk_test", BaseURL: srv.URL}).GetSubscription(t.Context(), "sub_1")
-		return err
+		t.Cleanup(srv.Close)
+		return srv.URL
 	}
 	unreachable := httptest.NewServer(http.NotFoundHandler())
 	unreachable.Close()
-	_, noAnswer := (&Client{APIKey: "sk_test", BaseURL: unreachable.URL}).GetSubscription(t.Context(), "sub_1")
-
-	// A create sent without an idempotency key may have been done, so it is not repeated.
-	unkeyed := func(base string) error {
-		_, err := (&Client{APIKey: "sk_test", BaseURL: base}).CreateCustomer(t.Context(), CustomerParams{Name: "x"})
-		return err
-	}
-	keyed := func(base string) error {
-		_, err := (&Client{APIKey: "sk_test", BaseURL: base}).CreateCustomer(t.Context(), CustomerParams{Name: "x", IdempotencyKey: "org_1"})
-		return err
-	}
-	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }))
-	defer failing.Close()
 	untrusted := httptest.NewTLSServer(http.NotFoundHandler())
-	defer untrusted.Close()
-
-	canceledCtx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, canceled := (&Client{APIKey: "sk_test", BaseURL: unreachable.URL}).GetSubscription(canceledCtx, "sub_1")
+	t.Cleanup(untrusted.Close)
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Second):
 		}
 	}))
-	defer slow.Close()
-	_, timedOut := (&Client{APIKey: "sk_test", BaseURL: slow.URL, HTTPClient: &http.Client{Timeout: 50 * time.Millisecond}}).
-		GetSubscription(t.Context(), "sub_1")
+	t.Cleanup(slow.Close)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
 
-	cases := []struct {
-		name string
-		err  error
-		want bool
+	// Each outcome, and whether it is retryable for a call that is repeatable and one that is not.
+	outcomes := []struct {
+		name               string
+		base               string
+		ctx                context.Context
+		timeout            time.Duration
+		repeatable, unsafe bool
 	}{
-		{"a request the caller canceled, which may yet have been done", canceled, true},
-		{"a request that took longer than the client's timeout", timedOut, true},
-		{"a fault on Stripe's side", answered(500, ""), true},
-		{"a status just below one", answered(499, ""), false},
-		{"a conflict", answered(409, ""), true},
-		{"a bad request", answered(400, ""), false},
-		{"a bad request Stripe says to retry", answered(400, "true"), true},
-		{"a fault Stripe says not to retry", answered(503, "false"), false},
-		{"no answer", noAnswer, true},
-		{"no answer to a create without a key", unkeyed(unreachable.URL), false},
-		{"no answer to a create with a key", keyed(unreachable.URL), true},
-		{"a fault on Stripe's side, to a create without a key", unkeyed(failing.URL), false},
-		{"a fault on Stripe's side, to a create with a key, which Stripe replays", keyed(failing.URL), false},
-		{"a certificate that does not verify", keyed(untrusted.URL), false},
-		{"a BaseURL with no scheme", keyed("api.stripe.com"), false},
-		{"an answer that is not a subscription", ErrNotOneItem, false},
-		{"another error", errors.New("boom"), false},
-		{"no error", nil, false},
+		{"Stripe says to retry", answering(400, "true"), t.Context(), 0, true, true},
+		{"Stripe says not to", answering(503, "false"), t.Context(), 0, false, false},
+		{"a conflict", answering(409, ""), t.Context(), 0, true, true},
+		{"a rate limit", answering(429, ""), t.Context(), 0, true, true},
+		{"a bad request", answering(400, ""), t.Context(), 0, false, false},
+		{"a status just below a fault", answering(499, ""), t.Context(), 0, false, false},
+		{"a fault on Stripe's side", answering(500, ""), t.Context(), 0, true, false},
+		{"no answer", unreachable.URL, t.Context(), 0, true, false},
+		{"longer than the client's timeout", slow.URL, t.Context(), 50 * time.Millisecond, true, false},
+		{"a context that ended", unreachable.URL, canceled, 0, true, false},
+		{"a certificate that does not verify", untrusted.URL, t.Context(), 0, false, false},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := Retryable(tc.err); got != tc.want {
-				t.Errorf("Retryable(%v) = %v, want %v", tc.err, got, tc.want)
-			}
-		})
+	for _, o := range outcomes {
+		for _, k := range calls {
+			t.Run(o.name+"/"+k.name, func(t *testing.T) {
+				c := &Client{APIKey: "sk_test", BaseURL: o.base}
+				if o.timeout > 0 {
+					c.HTTPClient = &http.Client{Timeout: o.timeout}
+				}
+				err := k.call(o.ctx, c)
+				want := o.unsafe
+				if k.repeatable {
+					want = o.repeatable
+				}
+				if got := Retryable(err); got != want {
+					t.Errorf("Retryable(%v) = %v, want %v", err, got, want)
+				}
+			})
+		}
+	}
+
+	for _, err := range []error{ErrNotOneItem, errors.New("boom"), nil} {
+		if Retryable(err) {
+			t.Errorf("Retryable(%v) = true", err)
+		}
+	}
+	_, err := (&Client{APIKey: "sk_test", BaseURL: "api.stripe.com"}).GetSubscription(t.Context(), "sub_1")
+	if Retryable(err) {
+		t.Errorf("Retryable(%v) = true for a BaseURL with no scheme", err)
 	}
 }
 
@@ -291,7 +325,7 @@ func TestAnEmptySubscriptionIDIsRefusedBeforeStripeIsAsked(t *testing.T) {
 }
 
 func TestPlainHTTPIsOnlyForThisMachine(t *testing.T) {
-	for _, base := range []string{"http://api.stripe.com", "ftp://127.0.0.1", "://"} {
+	for _, base := range []string{"http://api.stripe.com", "http://10.0.0.1", "ftp://127.0.0.1", "://"} {
 		_, err := (&Client{APIKey: "sk_test", BaseURL: base}).GetSubscription(t.Context(), "sub_1")
 		if err == nil || !strings.Contains(err.Error(), "BaseURL") {
 			t.Errorf("BaseURL %q: err = %v, want it refused before the key is sent", base, err)

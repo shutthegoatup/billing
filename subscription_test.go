@@ -86,6 +86,13 @@ func TestDecodeReadsASubscriptionWithManyItemsButNotItsItem(t *testing.T) {
 	}
 }
 
+func TestDecodeReadsASubscriptionWithNoItems(t *testing.T) {
+	s, err := stripeSubscription{ID: "sub_1", Status: SubscriptionCanceled, CurrentPeriodEnd: 1767225600}.decode()
+	if err != nil || s.Status != SubscriptionCanceled || s.ItemID != "" || s.CurrentPeriodEnd.Unix() != 1767225600 {
+		t.Errorf("decode = %+v, %v, want canceled, no item, the subscription's period end", s, err)
+	}
+}
+
 func TestTrialEndWithoutCard(t *testing.T) {
 	c, got := stripeServer(t, 200, oneItem)
 	_, err := c.CreateSubscription(t.Context(), SubscriptionParams{CustomerID: "cus_1", PriceID: "price_1", Quantity: 1,

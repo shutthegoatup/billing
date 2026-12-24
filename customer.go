@@ -33,7 +33,7 @@ func (c *Client) CreateCustomer(ctx context.Context, p CustomerParams) (string, 
 	var out struct {
 		ID string `json:"id"`
 	}
-	if err := c.do(ctx, http.MethodPost, "/v1/customers", form, p.IdempotencyKey, &out); err != nil {
+	if err := c.do(ctx, call{method: http.MethodPost, path: "/v1/customers", form: form, idempotencyKey: p.IdempotencyKey}, &out); err != nil {
 		return "", err
 	}
 	return out.ID, nil
@@ -61,7 +61,7 @@ func (c *Client) CreatePortalSession(ctx context.Context, p PortalParams) (sessi
 	var out struct {
 		URL string `json:"url"`
 	}
-	if err := c.do(ctx, http.MethodPost, "/v1/billing_portal/sessions", form, "", &out); err != nil {
+	if err := c.do(ctx, call{method: http.MethodPost, path: "/v1/billing_portal/sessions", form: form, sets: true}, &out); err != nil {
 		return "", err
 	}
 	return out.URL, nil
@@ -137,7 +137,7 @@ func (c *Client) Invoices(ctx context.Context, p InvoiceParams) (invoices []Invo
 			PeriodEnd   int64         `json:"period_end"`
 		} `json:"data"`
 	}
-	if err := c.do(ctx, http.MethodGet, "/v1/invoices", form, "", &page); err != nil {
+	if err := c.do(ctx, call{method: http.MethodGet, path: "/v1/invoices", form: form}, &page); err != nil {
 		return nil, false, err
 	}
 	out := make([]Invoice, 0, len(page.Data))
