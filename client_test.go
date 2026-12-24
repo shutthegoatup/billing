@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRequestFailures(t *testing.T) {
@@ -202,11 +203,26 @@ func TestRetryable(t *testing.T) {
 	unreachable.Close()
 	_, noAnswer := (&Client{APIKey: "sk_test", BaseURL: unreachable.URL}).GetSubscription(context.Background(), "sub_1")
 
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, canceled := (&Client{APIKey: "sk_test", BaseURL: unreachable.URL}).GetSubscription(canceledCtx, "sub_1")
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer slow.Close()
+	_, timedOut := (&Client{APIKey: "sk_test", BaseURL: slow.URL, HTTPClient: &http.Client{Timeout: 50 * time.Millisecond}}).
+		GetSubscription(context.Background(), "sub_1")
+
 	cases := []struct {
 		name string
 		err  error
 		want bool
 	}{
+		{"a request the caller canceled", canceled, false},
+		{"a request that took longer than the client's timeout", timedOut, true},
 		{"a fault on Stripe's side", answered(500, ""), true},
 		{"a status just below one", answered(499, ""), false},
 		{"a conflict", answered(409, ""), true},

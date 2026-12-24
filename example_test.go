@@ -143,3 +143,18 @@ func ExampleEvent_SubscriptionID() {
 	fmt.Println(id)
 	// Output: sub_1
 }
+
+func ExampleRetryable() {
+	stripe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer stripe.Close()
+	c := &billing.Client{APIKey: "sk_test_…", BaseURL: stripe.URL}
+
+	_, err := c.SetQuantity(context.Background(), billing.Subscription{ID: "sub_1", ItemID: "si_1"}, 6, "", "membership:9:joined")
+	if billing.Retryable(err) {
+		// Queue it again with the same key: Stripe makes the change at most once.
+		fmt.Println("retry later:", err)
+	}
+	// Output: retry later: stripe: 503: Service Unavailable
+}

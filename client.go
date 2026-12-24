@@ -23,8 +23,8 @@ const maxResponse = 4 << 20
 // Client calls Stripe Billing with one secret key. Its zero value is not usable: set
 // APIKey. It is safe for concurrent use.
 //
-// It does not retry: a failed call returns an error for the host's own retry, with the same
-// idempotency key. Stripe keeps a key's answer for at least a day, including a failure once
+// It does not retry: a failed call returns an error, which [Retryable] says whether the host
+// should retry, with the same idempotency key. Stripe keeps a key's answer for at least a day, including a failure once
 // the request had begun, such as a declined card, so a different request needs a new key.
 // A key expires: a host must record what it created, not rely on the key to find it again.
 type Client struct {
@@ -66,7 +66,9 @@ func (e *Error) Error() string {
 // Retryable reports whether sending the same request again, with the same idempotency key,
 // may succeed with nothing else changed: the request got no answer, or Stripe's answer was
 // a conflict, a rate limit or a fault of its own. Stripe's Stripe-Should-Retry header, when
-// it sends one, decides instead.
+// it sends one, decides instead. A request whose context ended is not retryable: the
+// caller stopped it. Stripe's own libraries retry a rate limit only when it is a lock
+// timeout, because they retry at once; a rate limit is retryable here after backing off.
 func Retryable(err error) bool {
 	if e, ok := errors.AsType[*Error](err); ok {
 		switch e.shouldRetry {
@@ -87,6 +89,15 @@ type noAnswer struct{ err error }
 
 func (e *noAnswer) Error() string { return e.err.Error() }
 func (e *noAnswer) Unwrap() error { return e.err }
+
+// unanswered marks err retryable unless ctx ended it. The HTTP client's own timeout does
+// not end ctx, so a request that took too long stays retryable.
+func unanswered(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return err
+	}
+	return &noAnswer{err}
+}
 
 // IsNotFound reports whether err is Stripe saying the object does not exist.
 func IsNotFound(err error) bool {
@@ -134,12 +145,12 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, i
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return &noAnswer{fmt.Errorf("stripe: %s %s: %w", method, path, err)}
+		return unanswered(ctx, fmt.Errorf("stripe: %s %s: %w", method, path, err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
 	if err != nil {
-		return &noAnswer{fmt.Errorf("stripe: %s %s: reading response: %w", method, path, err)}
+		return unanswered(ctx, fmt.Errorf("stripe: %s %s: reading response: %w", method, path, err))
 	}
 	if resp.StatusCode >= 300 {
 		var wrapped struct {

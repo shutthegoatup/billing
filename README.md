@@ -58,7 +58,7 @@ e, err := hook.Parse(body, r.Header.Get("Stripe-Signature"))
 if err != nil { /* 400 */ }
 if e.IsSubscription() {
 	sub, err := c.Refresh(ctx, e)
-	if errors.Is(err, billing.ErrNotOneItem) { /* 200: redelivery won't change it */ }
+	if errors.Is(err, billing.ErrNotOneItem) { /* alert, then 200: redelivery won't change it */ }
 	if err != nil { /* 500: Stripe sends it again */ }
 	// Store sub against sub.Metadata["org"].
 }
