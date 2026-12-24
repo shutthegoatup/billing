@@ -28,7 +28,7 @@ Status: v0.x. The API may change between minor versions until v1.
 go get github.com/shutthegoatup/billing
 ```
 
-Go 1.27 or later.
+Go 1.26 or later.
 
 ## Use
 
