@@ -186,3 +186,36 @@ func (e Event) SubscriptionID() (string, error) {
 	}
 	return object.ID, nil
 }
+
+// CustomerID returns the id of the customer the event is about, without asking Stripe: the
+// customer itself for a customer event, such as the customer.updated a new default card
+// sends, and otherwise the customer the event's object belongs to, such as a subscription's
+// or an invoice's.
+func (e Event) CustomerID() (string, error) {
+	var object struct {
+		Object   string          `json:"object"`
+		ID       string          `json:"id"`
+		Customer json.RawMessage `json:"customer"`
+	}
+	if err := json.Unmarshal(e.Object, &object); err != nil {
+		return "", fmt.Errorf("stripe: webhook %s: %w", e.ID, err)
+	}
+	id := objectID(object.Customer)
+	if object.Object == "customer" {
+		id = object.ID
+	}
+	if id == "" {
+		return "", fmt.Errorf("stripe: webhook %s names no customer", e.ID)
+	}
+	return id, nil
+}
+
+// RefreshCustomer returns the customer an event is about, as Stripe has it now, which is
+// what to store for every customer.updated, in whatever order they arrive.
+func (c *Client) RefreshCustomer(ctx context.Context, e Event) (Customer, error) {
+	id, err := e.CustomerID()
+	if err != nil {
+		return Customer{}, err
+	}
+	return c.GetCustomer(ctx, id)
+}

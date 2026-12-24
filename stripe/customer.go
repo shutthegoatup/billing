@@ -2,6 +2,7 @@ package stripe
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"iter"
 	"net/http"
@@ -37,6 +38,48 @@ func (c *Client) CreateCustomer(ctx context.Context, p CustomerParams) (string, 
 		return "", err
 	}
 	return out.ID, nil
+}
+
+// Customer is a Stripe customer, as much of it as billing needs.
+type Customer struct {
+	ID    string
+	Email string
+	// DefaultPaymentMethod is what Stripe charges the customer's invoices to, such as the
+	// card the portal's card flow takes. Empty when there is none.
+	DefaultPaymentMethod string
+	Deleted              bool
+}
+
+// HasPaymentMethod reports whether the customer's invoices have something to be charged to.
+// It does not say a charge will succeed: a card can still decline, and the subscription's
+// status then says so.
+func (c Customer) HasPaymentMethod() bool { return !c.Deleted && c.DefaultPaymentMethod != "" }
+
+// GetCustomer returns the customer as Stripe has it now. A customer deleted in Stripe is
+// returned with Deleted set, not as an error.
+func (c *Client) GetCustomer(ctx context.Context, id string) (Customer, error) {
+	if id == "" {
+		return Customer{}, errors.New("stripe: no customer id")
+	}
+	var out struct {
+		ID              string `json:"id"`
+		Email           string `json:"email"`
+		Deleted         bool   `json:"deleted"`
+		InvoiceSettings struct {
+			DefaultPaymentMethod json.RawMessage `json:"default_payment_method"`
+		} `json:"invoice_settings"`
+		// A card attached through the older Sources API is charged when no default payment
+		// method is set.
+		DefaultSource json.RawMessage `json:"default_source"`
+	}
+	if err := c.do(ctx, call{method: http.MethodGet, path: "/v1/customers/" + url.PathEscape(id)}, &out); err != nil {
+		return Customer{}, err
+	}
+	method := objectID(out.InvoiceSettings.DefaultPaymentMethod)
+	if method == "" {
+		method = objectID(out.DefaultSource)
+	}
+	return Customer{ID: out.ID, Email: out.Email, DefaultPaymentMethod: method, Deleted: out.Deleted}, nil
 }
 
 // PortalParams is the customer portal session [Client.CreatePortalSession] asks for.
