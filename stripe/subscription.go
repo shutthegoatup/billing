@@ -198,7 +198,11 @@ func (c *Client) GetSubscription(ctx context.Context, id string) (Subscription, 
 }
 
 // Proration is how Stripe charges for a change part-way through a period. The zero value
-// leaves it to Stripe's default, [ProrateNextInvoice].
+// leaves it to Stripe's default, [ProrateNextInvoice], which suits seats: each seat added
+// mid-period is charged with the next invoice, not as a payment of its own whose card fee
+// may be most of it. What stops a seat going unpaid is a card on file before it is added
+// ([Customer.HasPaymentMethod]) and the subscription's [Subscription.Standing] if the
+// invoice then fails.
 type Proration string
 
 const (

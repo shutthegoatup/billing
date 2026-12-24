@@ -8,7 +8,8 @@ Charging for a product, for Go, in three packages:
 - `stripe`: a Stripe Billing client, for when Stripe runs the billing engine.
   - Customers, and subscriptions to one price in some quantity: create, change the quantity
     with the proration you choose, cancel now or at the period's end.
-  - The customer portal, or only its card-update flow.
+  - The customer portal, or only its card-update flow, and whether a customer has a card
+    on file.
   - A subscription's invoices, a page at a time.
   - Webhooks: signature checks, a five-minute window against replays, and rolled secrets,
     and subscription events read whichever side of Stripe's 2025-03-31.basil change the
@@ -69,7 +70,19 @@ if e.IsSubscription() {
 	if err != nil { /* 500: Stripe sends it again */ }
 	// Store sub against sub.Metadata["org"].
 }
+if e.Type == "customer.updated" {
+	cus, err := c.RefreshCustomer(ctx, e)
+	if err != nil { /* 500 */ }
+	// Store cus.HasPaymentMethod() against the customer: a seat past the free ones is
+	// added only with a card to charge it to.
+}
 ```
+
+A seat added mid-period is charged with the next invoice (`ProrateNextInvoice`), not as a
+payment of its own, whose card fee could be most of a prorated seat. Two things keep it
+from going unpaid. The host adds a paid seat only while the customer has a card on file.
+If that invoice then fails, the subscription's `Standing` blocks what the host gates on
+it, once Stripe's retries run out.
 
 `stripe.Retryable(err)` says whether a failed call may be made again, unchanged, and done
 only once: it follows Stripe's `Stripe-Should-Retry` header, and never says yes to a change
