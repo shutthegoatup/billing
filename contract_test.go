@@ -43,6 +43,10 @@ func TestEveryRequestIsOneStripeAccepts(t *testing.T) {
 
 	steps := map[string]func() error{
 		"GetSubscription": func() error { _, err := c.GetSubscription(ctx, sub.ID); return err },
+		"Refresh": func() error {
+			_, err := c.Refresh(ctx, Event{Type: "customer.subscription.updated", Object: []byte(`{"id":"` + sub.ID + `"}`)})
+			return err
+		},
 		"SetQuantity": func() error {
 			_, err := c.SetQuantity(ctx, sub, 7, ProrateNextInvoice, "membership:9:joined")
 			return err

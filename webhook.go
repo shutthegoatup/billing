@@ -1,6 +1,7 @@
 package billing
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -121,7 +122,8 @@ func (e Event) IsSubscription() bool {
 }
 
 // Subscription is the subscription the event carries, as it was when the event was
-// created. Stripe does not deliver events in order: keep the latest by [Event.Created].
+// created. Stripe does not deliver events in order, and Created is in whole seconds, so two
+// events can tie: to store what a subscription is now, use [Client.Refresh].
 func (e Event) Subscription() (Subscription, error) {
 	if !e.IsSubscription() {
 		return Subscription{}, fmt.Errorf("stripe webhook: %s is not a subscription event", e.Type)
@@ -131,4 +133,20 @@ func (e Event) Subscription() (Subscription, error) {
 		return Subscription{}, fmt.Errorf("stripe webhook: %w", err)
 	}
 	return raw.decode()
+}
+
+// Refresh is the subscription a subscription event is about, as Stripe has it now. A host
+// that stores what Refresh returns, for every event, needs no ordering: a late or repeated
+// event fetches the same current state, and a missed one is made good by the next.
+func (c *Client) Refresh(ctx context.Context, e Event) (Subscription, error) {
+	if !e.IsSubscription() {
+		return Subscription{}, fmt.Errorf("stripe webhook: %s is not a subscription event", e.Type)
+	}
+	var object struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(e.Object, &object); err != nil || object.ID == "" {
+		return Subscription{}, fmt.Errorf("stripe webhook: %s names no subscription", e.ID)
+	}
+	return c.GetSubscription(ctx, object.ID)
 }

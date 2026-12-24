@@ -3,8 +3,9 @@
 // customer portal, invoices, and the webhooks that say what happened to them.
 //
 // What a customer may do with what they pay for — plans, tiers, limits — is each
-// product's own, and stays there; package entitlement is the shape of its answer. So does storage: the package keeps nothing, and a host
-// records the [Subscription] values it is given against its own tenant.
+// product's own, and stays there; package entitlement is the shape of its answer. So does
+// storage: the package keeps nothing, and a host records the [Subscription] values it is
+// given against its own tenant.
 //
 //	c := &billing.Client{APIKey: key}
 //	customer, err := c.CreateCustomer(ctx, billing.NewCustomer{Name: org.Name, IdempotencyKey: org.ID})
@@ -13,12 +14,14 @@
 //		Metadata: map[string]string{"org": org.ID}, IdempotencyKey: subscriptionID,
 //	})
 //
-// A webhook handler verifies and reads each event, and keeps the newest state it has seen:
+// Stripe owns a subscription's status, and the host stores a copy. Its webhook handler takes
+// each event as a poke: it verifies it, then stores the subscription as Stripe has it now, so
+// that events delivered late, twice or out of order all end at the current state.
 //
 //	e, err := hook.Parse(body, r.Header.Get("Stripe-Signature"))
 //	if e.IsSubscription() {
-//		sub, err := e.Subscription()
-//		// store sub if e.Created is after the last event stored for sub.ID
+//		sub, err := c.Refresh(ctx, e)
+//		// store sub against sub.Metadata["org"]
 //	}
 //	err = sub.Standing().Check(writes) // nil, or an entitlement.Denial
 //

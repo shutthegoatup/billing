@@ -57,11 +57,31 @@ hook := billing.Webhook{Secrets: []string{os.Getenv("STRIPE_WEBHOOK_SECRET")}}
 e, err := hook.Parse(body, r.Header.Get("Stripe-Signature"))
 if err != nil { /* 400 */ }
 if e.IsSubscription() {
-	sub, err := e.Subscription()
-	// Stripe does not deliver in order: store sub only if e.Created is newer than
-	// the last event stored for sub.ID.
+	sub, err := c.Refresh(ctx, e)
+	// Store sub against sub.Metadata["org"].
 }
 ```
+
+Each event is a poke, and what is stored is the subscription as Stripe has it now. Stripe
+delivers late, twice and out of order, and an event's `created` is in whole seconds, so
+two events can't always be ordered. Refreshing makes all of that end at the current state,
+and a missed event is made good by the next. `Event.Subscription` reads the snapshot an
+event carries, for logging what it said.
+
+Stripe owns the status, and moves it like this ([Subscription
+statuses](https://docs.stripe.com/billing/subscriptions/overview)):
+
+| From | To | `Standing` |
+| --- | --- | --- |
+| `incomplete` | `active`, `incomplete_expired` | plan blocked |
+| `trialing` | `active`, `past_due`, `canceled`, `paused` | nothing blocked |
+| `active` | `past_due`, `canceled` | nothing blocked |
+| `past_due` | `active`, `unpaid`, `canceled` | nothing blocked, while Stripe retries |
+| `unpaid` | `active`, `canceled` | plan blocked |
+| `paused` | `active`, `canceled` | plan blocked |
+| `canceled`, `incomplete_expired` | — | plan blocked |
+
+The host does not check moves: whatever Stripe says it is, it is.
 
 ## Entitlement
 
@@ -87,6 +107,10 @@ if members >= plan.MaxMembers {
 	return entitlement.Limit("members", plan.MaxMembers, members)
 }
 ```
+
+A standing is worked out when it is asked for, never stored, so it cannot go stale. What
+should happen as a stage begins, such as an email saying the account is now read-only, is
+a job scheduled for `Standing.Next`, which works the standing out again when it runs.
 
 `BlockPlan` means the paid plan grants nothing; the product decides whether that is its
 free plan or a locked account. A `Denial` is an error and an `http.Handler`, written as an

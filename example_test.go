@@ -107,3 +107,21 @@ func ExampleClient_AllInvoices() {
 	// in_2 3000 GBP
 	// in_1 2500 GBP
 }
+
+func ExampleClient_Refresh() {
+	stripe := stripeAPI()
+	defer stripe.Close()
+	c := &billing.Client{APIKey: "sk_test_…", BaseURL: stripe.URL}
+
+	// e is an event from Webhook.Parse. Its snapshot says past_due, but by the time it
+	// arrives the customer has paid: Refresh stores what Stripe has now.
+	e := billing.Event{ID: "evt_1", Type: "customer.subscription.updated",
+		Object: []byte(`{"id":"sub_1","status":"past_due"}`)}
+	sub, err := c.Refresh(context.Background(), e)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(sub.ID, sub.Status)
+	// Output: sub_1 active
+}
