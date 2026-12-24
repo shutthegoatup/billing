@@ -34,6 +34,7 @@ jobs:
         run: |
           go test -run '^$' -fuzz '^FuzzParse$' -fuzztime 20s ./stripe
           go test -run '^$' -fuzz '^FuzzDecode$' -fuzztime 20s ./stripe
+          go test -run '^$' -fuzz '^FuzzParse$' -fuzztime 20s ./adyen
           go test -run '^$' -fuzz '^FuzzPolicyAt$' -fuzztime 20s ./entitlement
 
   # go.mod names the oldest Go the module supports, which the test job uses; this is the newest.
