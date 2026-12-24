@@ -131,6 +131,19 @@ A standing is worked out when it is asked for, never stored, so it cannot go sta
 should happen as a stage begins, such as an email saying the account is now read-only, is
 a job scheduled for `Standing.Next`, which works the standing out again when it runs.
 
+A waiver lifts blocks until a time, such as a grant from the CRM that keeps a tenant out
+of a lock while its renewal is agreed. The host stores it, with who granted it and why,
+and applies it as it works the standing out:
+
+```go
+st = st.Waive(time.Now(), studio.Waivers...) // e.g. {Lifts: entitlement.BlockChanges, Until: agreedBy}
+```
+
+A waiver always ends: one with a zero `Until` lifts nothing. While one applies, the
+standing keeps its stage, says what was lifted in `Waived`, and its `Next` is no later
+than the waiver's end. A free month is not a waiver: it is a coupon or a moved trial end
+in Stripe, or a paid-until date moved on a month by the host.
+
 `BlockPlan` means the paid plan grants nothing. `Check` treats that as a locked account and
 refuses even reads; a product with a free plan to fall back to asks
 `Blocks(entitlement.BlockPlan)` first and checks the free plan's limits instead. A `Denial` is an error and an `http.Handler`, written as an

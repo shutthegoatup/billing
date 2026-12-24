@@ -64,3 +64,17 @@ func ExampleStanding_Check() {
 	// <nil>
 	// true standing your account is read_only until it is paid
 }
+
+func ExampleStanding_Waive() {
+	const day = 24 * time.Hour
+	now := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+	readOnly := entitlement.Standing{Stage: "read_only", Block: entitlement.BlockChanges}
+
+	// Granted from the CRM while the renewal is agreed, and stored by the host with who
+	// granted it and why.
+	agreed := entitlement.Waiver{Lifts: entitlement.BlockChanges, Until: now.Add(14 * day)}
+
+	st := readOnly.Waive(now, agreed)
+	fmt.Println(st.Stage, st.Allows(entitlement.Write), st.Next.Format(time.DateOnly))
+	// Output: read_only true 2026-03-24
+}
