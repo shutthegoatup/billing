@@ -11,7 +11,7 @@
 //	customer, err := c.CreateCustomer(ctx, billing.CustomerParams{Name: org.Name, IdempotencyKey: org.ID})
 //	sub, err := c.CreateSubscription(ctx, billing.SubscriptionParams{
 //		CustomerID: customer, PriceID: priceID, Quantity: seats,
-//		Metadata: map[string]string{"org": org.ID}, IdempotencyKey: subscriptionID,
+//		Metadata: map[string]string{"org": org.ID}, IdempotencyKey: attemptID,
 //	})
 //
 // Stripe owns a subscription's status, and the host stores a copy. Its webhook handler takes
@@ -24,11 +24,6 @@
 //	}
 //	if e.IsSubscription() {
 //		sub, err := c.Refresh(ctx, e)
-//		if errors.Is(err, billing.ErrNotOneItem) {
-//			// Sending it again won't change that, but the stored copy is now stale: say so.
-//			log.Printf("event %s: %v", e.ID, err)
-//			return nil // 200
-//		}
 //		if err != nil {
 //			return err // 500: Stripe will send it again
 //		}

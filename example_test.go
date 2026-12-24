@@ -49,9 +49,9 @@ func ExampleClient_SetQuantity() {
 	c := &billing.Client{APIKey: "sk_test_…", BaseURL: stripe.URL}
 	sub := billing.Subscription{ID: "sub_1", ItemID: "si_1", Quantity: 5}
 
-	// The key names the membership that joined, so a retry is the same change, and a later
-	// join after a leave is a new one.
-	sub, err := c.SetQuantity(context.Background(), sub, billing.QuantityParams{Quantity: 6, Proration: billing.ProrateNextInvoice, IdempotencyKey: "membership:9:joined"})
+	// Counted when the job runs, and keyed with the membership version it was counted from:
+	// a retry of this count is the same change, and a later count has a new key.
+	sub, err := c.SetQuantity(context.Background(), sub, billing.QuantityParams{Quantity: 6, Proration: billing.ProrateNextInvoice, IdempotencyKey: "seats:sub_1:9"})
 	if err != nil {
 		fmt.Println(err)
 		return
@@ -151,9 +151,8 @@ func ExampleRetryable() {
 	defer stripe.Close()
 	c := &billing.Client{APIKey: "sk_test_…", BaseURL: stripe.URL}
 
-	_, err := c.SetQuantity(context.Background(), billing.Subscription{ID: "sub_1", ItemID: "si_1"}, billing.QuantityParams{Quantity: 6, IdempotencyKey: "membership:9:joined"})
+	_, err := c.GetSubscription(context.Background(), "sub_1")
 	if billing.Retryable(err) {
-		// Queue it again with the same key: Stripe makes the change at most once.
 		fmt.Println("retry later:", err)
 	}
 	// Output: retry later: billing: stripe 503: Service Unavailable

@@ -41,13 +41,14 @@ customer, err := c.CreateCustomer(ctx, billing.CustomerParams{
 sub, err := c.CreateSubscription(ctx, billing.SubscriptionParams{
 	CustomerID: customer, PriceID: seatPrice, Quantity: members,
 	Metadata:       map[string]string{"org": org.ID},
-	IdempotencyKey: "subscription:" + org.ID,
+	IdempotencyKey: "subscribe:" + attempt.ID, // the host's record of this attempt, not the org
 })
 
-// A member joins.
+// One queued job per subscription, run whenever a member joins or leaves. It counts the
+// seats when it runs, and keys the change with the membership version it counted.
 sub, err = c.SetQuantity(ctx, sub, billing.QuantityParams{
-	Quantity: members + 1, Proration: billing.ProrateNextInvoice,
-	IdempotencyKey: "membership:" + membership.ID + ":joined",
+	Quantity: org.Members, Proration: billing.ProrateNextInvoice,
+	IdempotencyKey: fmt.Sprintf("seats:%s:%d", sub.ID, org.MembershipVersion),
 })
 ```
 
@@ -60,14 +61,14 @@ e, err := hook.Parse(body, r.Header.Get("Stripe-Signature"))
 if err != nil { /* 400 */ }
 if e.IsSubscription() {
 	sub, err := c.Refresh(ctx, e)
-	if errors.Is(err, billing.ErrNotOneItem) { /* alert, then 200: redelivery won't change it */ }
 	if err != nil { /* 500: Stripe sends it again */ }
 	// Store sub against sub.Metadata["org"].
 }
 ```
 
-`billing.Retryable(err)` says whether a failed call may succeed if made again unchanged:
-it follows Stripe's `Stripe-Should-Retry` header, and counts a call that got no answer.
+`billing.Retryable(err)` says whether a failed call may be made again, unchanged, and done
+only once: it follows Stripe's `Stripe-Should-Retry` header, and never says yes to a change
+Stripe may already have made under no idempotency key.
 
 Each event is a poke, and what is stored is the subscription as Stripe has it now. Stripe
 delivers late, twice and out of order, and an event's `created` is in whole seconds, so

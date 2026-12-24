@@ -31,7 +31,8 @@ func TestEveryRequestIsOneStripeAccepts(t *testing.T) {
 
 	sub, err := c.CreateSubscription(ctx, SubscriptionParams{
 		CustomerID: customer, PriceID: "price_1", Quantity: 6, TrialEnd: time.Now().Add(14 * 24 * time.Hour),
-		Metadata: map[string]string{"org": "42"}, IdempotencyKey: "subscription:42",
+		WithoutCard: TrialEndPause,
+		Metadata:    map[string]string{"org": "42"}, IdempotencyKey: "subscribe:attempt-42",
 	})
 	if err != nil {
 		t.Fatalf("CreateSubscription: %v", err)

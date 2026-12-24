@@ -230,7 +230,7 @@ func TestRetryable(t *testing.T) {
 		err  error
 		want bool
 	}{
-		{"a request the caller canceled", canceled, false},
+		{"a request the caller canceled, which may yet have been done", canceled, true},
 		{"a request that took longer than the client's timeout", timedOut, true},
 		{"a fault on Stripe's side", answered(500, ""), true},
 		{"a status just below one", answered(499, ""), false},
@@ -242,7 +242,7 @@ func TestRetryable(t *testing.T) {
 		{"no answer to a create without a key", unkeyed(unreachable.URL), false},
 		{"no answer to a create with a key", keyed(unreachable.URL), true},
 		{"a fault on Stripe's side, to a create without a key", unkeyed(failing.URL), false},
-		{"a fault on Stripe's side, to a create with a key", keyed(failing.URL), true},
+		{"a fault on Stripe's side, to a create with a key, which Stripe replays", keyed(failing.URL), false},
 		{"a certificate that does not verify", keyed(untrusted.URL), false},
 		{"a BaseURL with no scheme", keyed("api.stripe.com"), false},
 		{"an answer that is not a subscription", ErrNotOneItem, false},
@@ -287,5 +287,19 @@ func TestAnEmptySubscriptionIDIsRefusedBeforeStripeIsAsked(t *testing.T) {
 				t.Errorf("%s with no id succeeded", name)
 			}
 		})
+	}
+}
+
+func TestPlainHTTPIsOnlyForThisMachine(t *testing.T) {
+	for _, base := range []string{"http://api.stripe.com", "ftp://127.0.0.1", "://"} {
+		_, err := (&Client{APIKey: "sk_test", BaseURL: base}).GetSubscription(t.Context(), "sub_1")
+		if err == nil || !strings.Contains(err.Error(), "BaseURL") {
+			t.Errorf("BaseURL %q: err = %v, want it refused before the key is sent", base, err)
+		}
+	}
+	for _, host := range []string{"localhost", "[::1]"} {
+		if err := checkBaseURL("http://" + host + ":12111"); err != nil {
+			t.Errorf("checkBaseURL(http://%s) = %v", host, err)
+		}
 	}
 }

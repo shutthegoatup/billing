@@ -30,8 +30,9 @@ const (
 	SubscriptionPaused            SubscriptionStatus = "paused"
 )
 
-// Subscription is a Stripe subscription with one item, the only shape this package
-// creates: one price, bought in some quantity.
+// Subscription is a Stripe subscription. This package creates one with a single item, one
+// price bought in some quantity. One given more items in Stripe's dashboard still reads,
+// with ItemID, PriceID and Quantity zero, and [Client.SetQuantity] refuses it.
 type Subscription struct {
 	ID         string
 	CustomerID string
@@ -83,33 +84,35 @@ type stripeSubscription struct {
 	} `json:"items"`
 }
 
-// ErrNotOneItem is a subscription with more or fewer than one item, such as one given a
-// second price in Stripe's dashboard. Retrying will not help.
+// ErrNotOneItem is [Client.SetQuantity] given a subscription with more or fewer than one
+// item, such as one given a second price in Stripe's dashboard. Retrying will not help.
 var ErrNotOneItem = errors.New("billing: subscription does not have exactly one item")
 
+// decode reads a subscription whatever its items, so that its status is always stored:
+// one that failed to read would keep the access it had.
 func (raw stripeSubscription) decode() (Subscription, error) {
-	if len(raw.Items.Data) != 1 {
-		return Subscription{}, fmt.Errorf("%w: %s has %d", ErrNotOneItem, raw.ID, len(raw.Items.Data))
+	if raw.ID == "" {
+		return Subscription{}, errors.New("billing: subscription has no id")
 	}
-	item := raw.Items.Data[0]
 	s := Subscription{
 		ID:                raw.ID,
 		CustomerID:        objectID(raw.Customer),
 		Status:            raw.Status,
-		ItemID:            item.ID,
-		PriceID:           item.Price.ID,
-		Quantity:          item.Quantity,
 		CancelAtPeriodEnd: raw.CancelAtPeriodEnd,
 		Metadata:          raw.Metadata,
 		Created:           unixTime(raw.Created),
+		CurrentPeriodEnd:  unixTime(raw.CurrentPeriodEnd),
+		TrialEnd:          unixTime(raw.TrialEnd),
 	}
-	// Since 2025-03-31.basil the period is on the item; before, on the subscription.
-	periodEnd := item.CurrentPeriodEnd
-	if periodEnd == 0 {
-		periodEnd = raw.CurrentPeriodEnd
+	if len(raw.Items.Data) == 1 {
+		item := raw.Items.Data[0]
+		s.ItemID, s.PriceID, s.Quantity = item.ID, item.Price.ID, item.Quantity
 	}
-	s.CurrentPeriodEnd = unixTime(periodEnd)
-	s.TrialEnd = unixTime(raw.TrialEnd)
+	// Since 2025-03-31.basil the period is on the items, which share one billing cycle;
+	// before, it was on the subscription.
+	if len(raw.Items.Data) > 0 && raw.Items.Data[0].CurrentPeriodEnd != 0 {
+		s.CurrentPeriodEnd = unixTime(raw.Items.Data[0].CurrentPeriodEnd)
+	}
 	return s, nil
 }
 
@@ -140,14 +143,32 @@ type SubscriptionParams struct {
 	Quantity   int
 	// TrialEnd, when set, starts the subscription trialing until then.
 	TrialEnd time.Time
+	// WithoutCard is what happens when the trial ends and the customer has given no card.
+	WithoutCard TrialEnd
 	// Metadata should name the host's own subscription and tenant, so a webhook can be
 	// matched to them.
 	Metadata map[string]string
-	// IdempotencyKey should be the host's own subscription id, so a retry within a day
-	// returns the first attempt's answer, not a second subscription. See [Client] for what
-	// it cannot do.
+	// IdempotencyKey should be the id of the host's own record of this attempt to
+	// subscribe, so a retry within a day returns the first attempt's answer, not a second
+	// subscription. A key that names the tenant instead would answer a tenant that
+	// cancels and subscribes again the same day with its canceled subscription. See
+	// [Client] for what it cannot do.
 	IdempotencyKey string
 }
+
+// TrialEnd is what Stripe does when a trial ends with no card to charge. The zero value
+// leaves it to Stripe's default, [TrialEndInvoice].
+type TrialEnd string
+
+const (
+	// TrialEndInvoice invoices anyway. The invoice cannot be paid, so the subscription is
+	// past_due, which blocks nothing until Stripe's retries run out.
+	TrialEndInvoice TrialEnd = "create_invoice"
+	// TrialEndCancel cancels the subscription.
+	TrialEndCancel TrialEnd = "cancel"
+	// TrialEndPause pauses the subscription until it is resumed.
+	TrialEndPause TrialEnd = "pause"
+)
 
 // CreateSubscription starts a subscription to one price.
 func (c *Client) CreateSubscription(ctx context.Context, p SubscriptionParams) (Subscription, error) {
@@ -161,6 +182,9 @@ func (c *Client) CreateSubscription(ctx context.Context, p SubscriptionParams) (
 	}
 	if !p.TrialEnd.IsZero() {
 		form.Set("trial_end", strconv.FormatInt(p.TrialEnd.Unix(), 10))
+	}
+	if p.WithoutCard != "" {
+		form.Set("trial_settings[end_behavior][missing_payment_method]", string(p.WithoutCard))
 	}
 	if err := setMetadata(form, p.Metadata); err != nil {
 		return Subscription{}, err
@@ -190,15 +214,22 @@ const (
 type QuantityParams struct {
 	Quantity  int
 	Proration Proration
-	// IdempotencyKey should name the event that changed the quantity, such as a
-	// membership's id and whether it joined or left. A key built from the new quantity is
-	// reused when a seat is added, removed and added again, and Stripe answers the third
-	// with the first's reply.
+	// IdempotencyKey should name the subscription and the version of what Quantity was
+	// counted from, such as a counter the host bumps whenever a member joins or leaves.
 	IdempotencyKey string
 }
 
 // SetQuantity changes how many of its price s is charged for, such as when a seat is added.
+//
+// Quantity is absolute, so changes must not race: run them one subscription at a time, as
+// one queued job per subscription, that counts the quantity when it runs and keys it with
+// the version it counted. A retry of an unchanged count is then the same request, and a
+// retry after a later change sends the later count under a new key, where a retry of a
+// stale count would undo the later change.
 func (c *Client) SetQuantity(ctx context.Context, s Subscription, p QuantityParams) (Subscription, error) {
+	if s.ItemID == "" {
+		return Subscription{}, fmt.Errorf("%w: %s", ErrNotOneItem, s.ID)
+	}
 	if p.Quantity < 1 {
 		return Subscription{}, fmt.Errorf("billing: quantity %d is less than 1", p.Quantity)
 	}

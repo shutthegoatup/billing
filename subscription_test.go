@@ -62,8 +62,8 @@ func TestDecodeReadsThePeriodEndEitherSideOfBasil(t *testing.T) {
 	}
 }
 
-func TestDecodeRefusesASubscriptionWithManyItems(t *testing.T) {
-	raw := stripeSubscription{ID: "sub_1"}
+func TestDecodeReadsASubscriptionWithManyItemsButNotItsItem(t *testing.T) {
+	raw := stripeSubscription{ID: "sub_1", Status: SubscriptionCanceled}
 	raw.Items.Data = make([]struct {
 		ID               string `json:"id"`
 		Quantity         int    `json:"quantity"`
@@ -72,8 +72,29 @@ func TestDecodeRefusesASubscriptionWithManyItems(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"price"`
 	}, 2)
-	if _, err := raw.decode(); !errors.Is(err, ErrNotOneItem) {
-		t.Errorf("err = %v, want ErrNotOneItem", err)
+	raw.Items.Data[0].ID, raw.Items.Data[0].Quantity, raw.Items.Data[0].CurrentPeriodEnd = "si_seat", 3, 1767225600
+	raw.Items.Data[1].ID, raw.Items.Data[1].Quantity = "si_addon", 1
+	s, err := raw.decode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Status != SubscriptionCanceled || s.ItemID != "" || s.Quantity != 0 || s.CurrentPeriodEnd.Unix() != 1767225600 {
+		t.Errorf("decode = %+v, want canceled, no item, the items' period end", s)
+	}
+	if _, err := refusingServer(t).SetQuantity(t.Context(), s, QuantityParams{Quantity: 2}); !errors.Is(err, ErrNotOneItem) {
+		t.Errorf("SetQuantity = %v, want ErrNotOneItem", err)
+	}
+}
+
+func TestTrialEndWithoutCard(t *testing.T) {
+	c, got := stripeServer(t, 200, oneItem)
+	_, err := c.CreateSubscription(t.Context(), SubscriptionParams{CustomerID: "cus_1", PriceID: "price_1", Quantity: 1,
+		TrialEnd: time.Unix(1767225600, 0), WithoutCard: TrialEndCancel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := got.form.Get("trial_settings[end_behavior][missing_payment_method]"); v != "cancel" {
+		t.Errorf("sent missing_payment_method=%q, want cancel", v)
 	}
 }
 

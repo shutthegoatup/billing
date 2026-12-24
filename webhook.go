@@ -156,6 +156,9 @@ func (e Event) Subscription() (Subscription, error) {
 // Refresh returns the subscription a subscription event is about, as Stripe has it now. A host
 // that stores what Refresh returns, for every event, needs no ordering: a late or repeated
 // event fetches the same current state, and a missed one is made good by the next.
+//
+// [ErrNotFound] means the client's key cannot see the subscription: a key for the wrong
+// account or mode, which redelivery heals once it is fixed.
 func (c *Client) Refresh(ctx context.Context, e Event) (Subscription, error) {
 	id, err := e.SubscriptionID()
 	if err != nil {

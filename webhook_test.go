@@ -123,7 +123,7 @@ func FuzzParse(f *testing.F) {
 func TestParseASignedBodyThatIsNotAnEvent(t *testing.T) {
 	w := Webhook{Secrets: []string{"whsec_a"}, Now: func() time.Time { return signedAt }}
 	for _, body := range []string{`not json`, `{"type":"customer.subscription.updated","data":{"object":"not an object"}}`,
-		`{"type":"customer.subscription.updated","data":{"object":{"id":"sub_1","items":{"data":[]}}}}`} {
+		`{"type":"customer.subscription.updated","data":{"object":{"status":"active","items":{"data":[]}}}}`} {
 		e, err := w.Parse([]byte(body), fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), sign("whsec_a", signedAt, body)))
 		if body == "not json" {
 			if err == nil {

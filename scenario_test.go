@@ -201,9 +201,6 @@ func (h *host) handle(d delivery) (int, error) {
 		return http.StatusBadRequest, err
 	}
 	sub, err := h.client.Refresh(context.Background(), e)
-	if errors.Is(err, billing.ErrNotOneItem) {
-		return http.StatusOK, nil
-	}
 	if err != nil {
 		return http.StatusInternalServerError, err
 	}
@@ -275,15 +272,15 @@ func TestASeatSubscriptionsLife(t *testing.T) {
 	}
 
 	// A sixth member joins, and the retry of the same change is not charged twice.
-	joined, err := c.SetQuantity(ctx, h.latest[sub.ID], billing.QuantityParams{Quantity: 6, Proration: billing.ProrateNextInvoice, IdempotencyKey: "membership:6:joined"})
+	joined, err := c.SetQuantity(ctx, h.latest[sub.ID], billing.QuantityParams{Quantity: 6, Proration: billing.ProrateNextInvoice, IdempotencyKey: "seats:v1"})
 	if err != nil || joined.Quantity != 6 {
 		t.Fatalf("SetQuantity = %+v, %v", joined, err)
 	}
-	left, err := c.SetQuantity(ctx, joined, billing.QuantityParams{Quantity: 5, Proration: billing.ProrateNextInvoice, IdempotencyKey: "membership:6:left"})
+	left, err := c.SetQuantity(ctx, joined, billing.QuantityParams{Quantity: 5, Proration: billing.ProrateNextInvoice, IdempotencyKey: "seats:v2"})
 	if err != nil || left.Quantity != 5 {
 		t.Fatalf("SetQuantity = %+v, %v", left, err)
 	}
-	if _, err := c.SetQuantity(ctx, left, billing.QuantityParams{Quantity: 6, Proration: billing.ProrateNextInvoice, IdempotencyKey: "membership:7:joined"}); err != nil {
+	if _, err := c.SetQuantity(ctx, left, billing.QuantityParams{Quantity: 6, Proration: billing.ProrateNextInvoice, IdempotencyKey: "seats:v3"}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := c.GetSubscription(ctx, sub.ID); got.Quantity != 6 {
@@ -437,7 +434,7 @@ func TestAStudioInvoicedByHandLapses(t *testing.T) {
 	}
 }
 
-func TestASubscriptionGivenASecondPriceIsAcknowledged(t *testing.T) {
+func TestASubscriptionGivenASecondPriceStillLosesItsAccess(t *testing.T) {
 	f, c := newFakeStripe(t, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	h := newHost(f, c)
 	sub, err := c.CreateSubscription(t.Context(), billing.SubscriptionParams{CustomerID: "cus_1", PriceID: "price_seat", Quantity: 1})
@@ -451,10 +448,8 @@ func TestASubscriptionGivenASecondPriceIsAcknowledged(t *testing.T) {
 	items["data"] = append(items["data"].([]map[string]any), map[string]any{"id": "si_addon", "quantity": 1, "price": map[string]any{"id": "price_addon"}})
 	f.mu.Unlock()
 
-	if status, err := h.handle(f.event(sub.ID, "active", false)); status != http.StatusOK {
-		t.Errorf("answered %d (%v): Stripe would send it again for days, and fail the same way each time", status, err)
-	}
-	if h.latest[sub.ID].Quantity != 1 {
-		t.Errorf("stored %+v, want what was stored before the second price", h.latest[sub.ID])
+	h.receive(t, f.event(sub.ID, "canceled", false))
+	if err := h.createProject(sub.ID); err == nil {
+		t.Errorf("stored %+v: a canceled subscription with two prices still grants", h.latest[sub.ID])
 	}
 }

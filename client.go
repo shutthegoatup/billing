@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -49,8 +50,8 @@ type Error struct {
 	RequestID  string `json:"-"`
 
 	shouldRetry string
-	// repeatable is a request Stripe does at most once however often it is sent.
-	repeatable bool
+	// changes is a POST: Stripe may have begun it, and saves a fault under its key.
+	changes bool
 }
 
 // Error is the status, Stripe's code and its message.
@@ -78,11 +79,13 @@ func (e *Error) Is(target error) bool {
 // may succeed with nothing else changed, and do it only once.
 //
 // Stripe's Stripe-Should-Retry header decides, when Stripe sends one. Otherwise a conflict
-// or a rate limit is retryable, since Stripe did nothing. A fault of Stripe's own, or no
-// answer at all, is retryable only for a request Stripe does at most once: a read, a
-// cancel, or a request with an idempotency key. A request whose context ended is not: the
-// caller stopped it. Nor is one that cannot reach Stripe as configured, such as a
-// certificate that does not verify.
+// or a rate limit is retryable, since Stripe did nothing. A fault of Stripe's own is
+// retryable for a read or a cancel, but not for a change: Stripe may have begun it, and
+// answers its idempotency key with the same fault for a day. No answer at all, including
+// a request whose context ended, is retryable when Stripe does the request at most once:
+// a read, a cancel, or a change with an idempotency key. Retry it later with a live
+// context. A request that cannot reach Stripe as configured, such as one to a certificate
+// that does not verify, is not retryable.
 //
 // Stripe's own libraries retry a rate limit only when it is a lock timeout, because they
 // retry at once; a rate limit is retryable here after backing off.
@@ -95,7 +98,7 @@ func Retryable(err error) bool {
 			return false
 		}
 		return e.HTTPStatus == http.StatusConflict || e.HTTPStatus == http.StatusTooManyRequests ||
-			e.HTTPStatus >= 500 && e.repeatable
+			e.HTTPStatus >= 500 && !e.changes
 	}
 	_, ok := errors.AsType[*noAnswer](err)
 	return ok
@@ -107,14 +110,31 @@ type noAnswer struct{ err error }
 func (e *noAnswer) Error() string { return e.err.Error() }
 func (e *noAnswer) Unwrap() error { return e.err }
 
-// unanswered marks err retryable if the request is repeatable and neither ctx nor a
-// certificate stopped it. The HTTP client's own timeout does not end ctx, so a request that
-// took too long stays retryable.
-func unanswered(ctx context.Context, repeatable bool, err error) error {
-	if _, bad := errors.AsType[*tls.CertificateVerificationError](err); bad || !repeatable || ctx.Err() != nil {
+// unanswered marks err retryable if Stripe does the request at most once and a
+// certificate did not stop it.
+func unanswered(repeatable bool, err error) error {
+	if _, bad := errors.AsType[*tls.CertificateVerificationError](err); bad || !repeatable {
 		return err
 	}
 	return &noAnswer{err}
+}
+
+// checkBaseURL allows plain HTTP only to this machine, such as a stripe-mock, since the
+// secret key travels in every request.
+func checkBaseURL(base string) error {
+	u, err := url.Parse(base)
+	if err == nil && (u.Scheme == "https" || u.Scheme == "http" && isLoopback(u.Hostname())) {
+		return nil
+	}
+	return fmt.Errorf("billing: BaseURL %q is not https, or http to this machine", base)
+}
+
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 var errNoAPIKey = errors.New("billing: no API key")
@@ -127,8 +147,8 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, i
 	if base == "" {
 		base = "https://api.stripe.com"
 	}
-	if !strings.HasPrefix(base, "https://") && !strings.HasPrefix(base, "http://") {
-		return fmt.Errorf("billing: BaseURL %q is not an http or https URL", base)
+	if err := checkBaseURL(base); err != nil {
+		return err
 	}
 	repeatable := method != http.MethodPost || idempotencyKey != ""
 	target := base + path
@@ -163,12 +183,12 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, i
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return unanswered(ctx, repeatable, fmt.Errorf("billing: %s %s: %w", method, path, err))
+		return unanswered(repeatable, fmt.Errorf("billing: %s %s: %w", method, path, err))
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
 	if err != nil {
-		return unanswered(ctx, repeatable, fmt.Errorf("billing: %s %s: reading response: %w", method, path, err))
+		return unanswered(repeatable, fmt.Errorf("billing: %s %s: reading response: %w", method, path, err))
 	}
 	if resp.StatusCode >= 300 {
 		var wrapped struct {
@@ -179,7 +199,7 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, i
 		e.HTTPStatus = resp.StatusCode
 		e.RequestID = resp.Header.Get("Request-Id")
 		e.shouldRetry = resp.Header.Get("Stripe-Should-Retry")
-		e.repeatable = repeatable
+		e.changes = method == http.MethodPost
 		return &e
 	}
 	if out == nil {

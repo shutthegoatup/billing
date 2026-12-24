@@ -83,13 +83,16 @@ const (
 // unit, whether or not it is paid yet, and Currency is its ISO 4217 code in upper case,
 // such as GBP.
 type Invoice struct {
-	ID          string
-	Status      InvoiceStatus
-	Amount      int64
-	Currency    string
-	HostedURL   string
-	PDFURL      string
-	Created     time.Time
+	ID        string
+	Status    InvoiceStatus
+	Amount    int64
+	Currency  string
+	HostedURL string
+	PDFURL    string
+	Created   time.Time
+	// PeriodStart and PeriodEnd are when items could be added to the invoice, as Stripe
+	// has them, not the service it bills for: for a subscription's invoice that is the
+	// period before. The service period is on the invoice's lines.
 	PeriodStart time.Time
 	PeriodEnd   time.Time
 }
