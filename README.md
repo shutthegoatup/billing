@@ -14,6 +14,10 @@ Charging for a product, for Go, in three packages:
     and subscription events read whichever side of Stripe's 2025-03-31.basil change the
     endpoint is on.
   - Every request is pinned to one Stripe API version (`stripe.APIVersion`).
+- `adyen`, experimental: subscription payments through Adyen's Checkout API, for when the
+  host runs the billing engine itself. A first payment that stores the card, renewals
+  charged to it without the shopper, refunds, stored cards, and verified notifications.
+  Nothing in it has been run against Adyen yet, only against its API specification.
 - `entitlement`: what a tenant's billing blocks now (nothing, changes, or the plan), from a
   Stripe subscription or from stages after an unpaid due date; and one 402 problem for every
   request refused because of the plan, its standing or a limit. It knows no provider.
@@ -26,7 +30,7 @@ Status: v0.x. The API may change between minor versions until v1.
 ## Install
 
 ```sh
-go get github.com/shutthegoatup/billing/stripe
+go get github.com/shutthegoatup/billing/stripe  # or /adyen, /entitlement
 ```
 
 Go 1.26 or later.
@@ -97,6 +101,39 @@ arrived. A host that does the work in a job queue calls `Parse` in its handler, 
 queueing, because a signature goes stale after five minutes and Stripe should get a 400
 for a bad one. It queues `e.SubscriptionID()`, deduplicated while queued, and the job
 calls `GetSubscription`: five events about one subscription make one fetch.
+
+## Adyen
+
+Adyen takes payments and runs no subscriptions, so the host keeps each tenant's card id
+and the day it is paid until, and charges when that day comes:
+
+```go
+c := &adyen.Client{APIKey: key, MerchantAccount: "Acme_ECOM", BaseURL: adyen.LiveURL(prefix)}
+
+p, err := c.Charge(ctx, adyen.ChargeParams{
+	ShopperReference: "org:" + org.ID, StoredPaymentMethodID: org.CardID,
+	Reference: invoice.ID, Amount: adyen.Amount{Currency: "GBP", Value: 2500},
+	ReturnURL: returnURL,
+	// This attempt at this invoice: an unanswered attempt is sent again with its key,
+	// and charging again after a refusal is a new attempt.
+	IdempotencyKey: fmt.Sprintf("charge:%s:%d", invoice.ID, attempt),
+})
+switch {
+case err == nil: // paid: move PaidUntil on a period
+case errors.Is(err, adyen.ErrPending): // wait for the AUTHORISATION notification
+case adyen.Retryable(err): // send the same attempt again later
+default: // not paid, and a *adyen.Refusal says why: charge again on the host's schedule
+}
+```
+
+Only an authorised charge returns a nil error. While a tenant is unpaid, its standing
+comes from `entitlement.Policy.At(org.PaidUntil, now)`, as for a tenant invoiced by hand.
+
+`Webhook.Parse` verifies each notification's HMAC signature against the endpoint's keys
+and refuses a batch with any bad one. Adyen's notifications carry no time they were
+signed, so there is no window against replays: the host counts each notification once,
+keyed by its PSP reference, event code and success, and keeps the endpoint behind HTTPS
+and basic authentication.
 
 ## Entitlement
 
