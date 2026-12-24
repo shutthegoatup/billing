@@ -1,4 +1,4 @@
-package billing
+package stripe
 
 import (
 	"context"
@@ -21,12 +21,16 @@ const DefaultTolerance = 5 * time.Minute
 var (
 	// ErrNoSecret is a [Webhook] with no secrets, or an empty one, such as from an unset
 	// environment variable: an empty key is one anyone can sign with.
-	ErrNoSecret     = errors.New("stripe webhook: a signing secret is missing")
-	ErrNoSignature  = errors.New("stripe webhook: no signature")
-	ErrBadSignature = errors.New("stripe webhook: signature does not match")
-	ErrStale        = errors.New("stripe webhook: timestamp outside tolerance")
+	ErrNoSecret = errors.New("stripe: webhook: a signing secret is missing")
+	// ErrNoSignature is a Stripe-Signature header without a timestamp or a v1 signature.
+	ErrNoSignature = errors.New("stripe: webhook: no signature")
+	// ErrBadSignature is a body that none of the secrets signed.
+	ErrBadSignature = errors.New("stripe: webhook: signature does not match")
+	// ErrStale is a signed body whose timestamp is further from now than the tolerance,
+	// such as one replayed.
+	ErrStale = errors.New("stripe: webhook: timestamp outside tolerance")
 	// ErrNotSubscription is an event that is not about a subscription.
-	ErrNotSubscription = errors.New("stripe webhook: not a subscription event")
+	ErrNotSubscription = errors.New("stripe: webhook: not a subscription event")
 )
 
 // Webhook verifies and reads the events Stripe sends to one endpoint.
@@ -34,10 +38,11 @@ type Webhook struct {
 	// Secrets are the endpoint's signing secrets (whsec_…). While a secret is being rolled
 	// both are valid, and an event signed with either is accepted.
 	Secrets []string
-	// Tolerance defaults to [DefaultTolerance].
+	// Tolerance is [DefaultTolerance] when zero or negative.
 	Tolerance time.Duration
-	// Now defaults to time.Now, and is for tests. Verify an event as it arrives, before
-	// queueing any work for it: a signature goes stale after Tolerance.
+	// Now returns the time a signature's timestamp is checked against. If nil, it is
+	// time.Now. Verify an event as it arrives, before queueing any work for it: a signature
+	// goes stale after Tolerance.
 	Now func() time.Time
 }
 
@@ -50,10 +55,10 @@ type Event struct {
 	Object     json.RawMessage
 }
 
-// Parse checks that body was signed by Stripe recently, from its Stripe-Signature header,
-// and reads it. Pass the body exactly as it arrived: any change breaks the signature.
-func (w Webhook) Parse(body []byte, signature string) (Event, error) {
-	if err := w.verify(body, signature); err != nil {
+// Parse checks that body was signed by Stripe recently, from the request's Stripe-Signature
+// header, and reads it. Pass the body exactly as it arrived: any change breaks the signature.
+func (w Webhook) Parse(body []byte, header string) (Event, error) {
+	if err := w.verify(body, header); err != nil {
 		return Event{}, err
 	}
 	var raw struct {
@@ -66,12 +71,12 @@ func (w Webhook) Parse(body []byte, signature string) (Event, error) {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return Event{}, fmt.Errorf("stripe webhook: %w", err)
+		return Event{}, fmt.Errorf("stripe: webhook: %w", err)
 	}
 	return Event{
 		ID:         raw.ID,
 		Type:       raw.Type,
-		Created:    time.Unix(raw.Created, 0).UTC(),
+		Created:    unixTime(raw.Created),
 		APIVersion: raw.APIVersion,
 		Object:     raw.Data.Object,
 	}, nil
@@ -97,6 +102,23 @@ func (w Webhook) verify(body []byte, header string) error {
 	if ts == 0 || len(sigs) == 0 {
 		return ErrNoSignature
 	}
+	for _, secret := range w.Secrets {
+		mac := hmac.New(sha256.New, []byte(secret))
+		fmt.Fprintf(mac, "%d.", ts)
+		mac.Write(body)
+		want := mac.Sum(nil)
+		for _, sig := range sigs {
+			if hmac.Equal(want, sig) {
+				return w.fresh(ts)
+			}
+		}
+	}
+	return ErrBadSignature
+}
+
+// fresh checks the timestamp only once it is known to be Stripe's, so a forgery is reported
+// as one however old it claims to be.
+func (w Webhook) fresh(ts int64) error {
 	now := time.Now
 	if w.Now != nil {
 		now = w.Now
@@ -105,21 +127,10 @@ func (w Webhook) verify(body []byte, header string) error {
 	if tolerance <= 0 {
 		tolerance = DefaultTolerance
 	}
-	if age := now().Sub(time.Unix(ts, 0)).Abs(); age > tolerance {
+	if now().Sub(time.Unix(ts, 0)).Abs() > tolerance {
 		return ErrStale
 	}
-	for _, secret := range w.Secrets {
-		mac := hmac.New(sha256.New, []byte(secret))
-		_, _ = fmt.Fprintf(mac, "%d.", ts)
-		_, _ = mac.Write(body)
-		want := mac.Sum(nil)
-		for _, sig := range sigs {
-			if hmac.Equal(want, sig) {
-				return nil
-			}
-		}
-	}
-	return ErrBadSignature
+	return nil
 }
 
 // IsSubscription reports whether the event is about a subscription, such as
@@ -137,7 +148,7 @@ func (e Event) Subscription() (Subscription, error) {
 	}
 	var raw stripeSubscription
 	if err := json.Unmarshal(e.Object, &raw); err != nil {
-		return Subscription{}, fmt.Errorf("stripe webhook: %w", err)
+		return Subscription{}, fmt.Errorf("stripe: webhook: %w", err)
 	}
 	return raw.decode()
 }
@@ -145,6 +156,9 @@ func (e Event) Subscription() (Subscription, error) {
 // Refresh returns the subscription a subscription event is about, as Stripe has it now. A host
 // that stores what Refresh returns, for every event, needs no ordering: a late or repeated
 // event fetches the same current state, and a missed one is made good by the next.
+//
+// [ErrNotFound] means the client's key cannot see the subscription: a key for the wrong
+// account or mode, which redelivery heals once it is fixed.
 func (c *Client) Refresh(ctx context.Context, e Event) (Subscription, error) {
 	id, err := e.SubscriptionID()
 	if err != nil {
@@ -164,8 +178,11 @@ func (e Event) SubscriptionID() (string, error) {
 	var object struct {
 		ID string `json:"id"`
 	}
-	if err := json.Unmarshal(e.Object, &object); err != nil || object.ID == "" {
-		return "", fmt.Errorf("stripe webhook: %s names no subscription", e.ID)
+	if err := json.Unmarshal(e.Object, &object); err != nil {
+		return "", fmt.Errorf("stripe: webhook %s: %w", e.ID, err)
+	}
+	if object.ID == "" {
+		return "", fmt.Errorf("stripe: webhook %s names no subscription", e.ID)
 	}
 	return object.ID, nil
 }

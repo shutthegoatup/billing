@@ -1,17 +1,18 @@
-// Package billing is the part of charging for a product that is the same whichever product
-// it is: Stripe Billing customers, single-price subscriptions and their quantity, the
-// customer portal, invoices, and the webhooks that say what happened to them.
+// Package stripe is a Stripe Billing client: customers, single-price subscriptions and
+// their quantity, the customer portal, invoices, and the webhooks that say what happened to
+// them. Stripe runs the billing engine — renewals, proration, invoices, payment retries — and
+// the host keeps a copy of each subscription's state.
 //
 // What a customer may do with what they pay for — plans, tiers, limits — is each
 // product's own, and stays there; package entitlement is the shape of its answer. So does
 // storage: the package keeps nothing, and a host records the [Subscription] values it is
 // given against its own tenant.
 //
-//	c := &billing.Client{APIKey: key}
-//	customer, err := c.CreateCustomer(ctx, billing.CustomerParams{Name: org.Name, IdempotencyKey: org.ID})
-//	sub, err := c.CreateSubscription(ctx, billing.SubscriptionParams{
-//		Customer: customer, Price: priceID, Quantity: seats,
-//		Metadata: map[string]string{"org": org.ID}, IdempotencyKey: subscriptionID,
+//	c := &stripe.Client{APIKey: key}
+//	customer, err := c.CreateCustomer(ctx, stripe.CustomerParams{Name: org.Name, IdempotencyKey: org.ID})
+//	sub, err := c.CreateSubscription(ctx, stripe.SubscriptionParams{
+//		CustomerID: customer, PriceID: priceID, Quantity: seats,
+//		Metadata: map[string]string{"org": org.ID}, IdempotencyKey: attemptID,
 //	})
 //
 // Stripe owns a subscription's status, and the host stores a copy. Its webhook handler takes
@@ -37,4 +38,4 @@
 // Prices are configured in Stripe. A price that is free for the first few units and paid
 // after, such as five free seats, is a graduated tiered price, and the host sends the
 // whole quantity.
-package billing
+package stripe

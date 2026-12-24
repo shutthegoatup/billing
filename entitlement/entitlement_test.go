@@ -105,9 +105,11 @@ func TestDetail(t *testing.T) {
 		"a sentence of the host's own":            {Reason: ReasonFeature, Detail: "a sentence of the host's own"},
 	}
 	for want, d := range cases {
-		if got := d.Error(); got != want {
-			t.Errorf("Error = %q, want %q", got, want)
-		}
+		t.Run(want, func(t *testing.T) {
+			if got := d.Error(); got != want {
+				t.Errorf("Error = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
@@ -117,9 +119,11 @@ func TestDetailWithoutTheNumbers(t *testing.T) {
 		"not included in your plan":          {},
 	}
 	for want, d := range cases {
-		if got := d.Error(); got != want {
-			t.Errorf("Error = %q, want %q", got, want)
-		}
+		t.Run(want, func(t *testing.T) {
+			if got := d.Error(); got != want {
+				t.Errorf("Error = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
@@ -156,5 +160,12 @@ func TestOfStagesWithTheSameAfterTheLaterApplies(t *testing.T) {
 func TestAStandingDenialWithNoStageStillReads(t *testing.T) {
 	if got := (Standing{Block: BlockPlan}).Check(Read).Error(); strings.Contains(got, "  ") {
 		t.Errorf("detail %q", got)
+	}
+}
+
+func TestAnUnsetAccessIsAWrite(t *testing.T) {
+	var unset Access
+	if (Standing{Block: BlockChanges}).Allows(unset) {
+		t.Error("a read-only standing allows an Access left unset")
 	}
 }

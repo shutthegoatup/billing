@@ -58,8 +58,8 @@ func ExampleStanding_Check() {
 	fmt.Println(readOnly.Check(entitlement.Read))
 
 	err := readOnly.Check(entitlement.Write)
-	var d *entitlement.Denial
-	fmt.Println(errors.As(err, &d), d.Reason, err)
+	d, ok := errors.AsType[*entitlement.Denial](err)
+	fmt.Println(ok, d.Reason, err)
 	// Output:
 	// <nil>
 	// true standing your account is read_only until it is paid

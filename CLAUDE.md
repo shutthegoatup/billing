@@ -1,6 +1,6 @@
 # billing
 
-A Stripe Billing client for Go. README.md and CONTRIBUTING.md say how to build and test.
+Stripe Billing, and provider-neutral entitlement, for Go. README.md and CONTRIBUTING.md say how to build and test.
 
 ## Shared resources
 

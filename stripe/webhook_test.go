@@ -1,4 +1,4 @@
-package billing
+package stripe
 
 import (
 	"crypto/hmac"
@@ -28,7 +28,7 @@ func TestParseAcceptsAndReadsASignedEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if e.ID != "evt_1" || !e.IsSubscription() || !e.Created.Equal(signedAt) {
-		t.Errorf("event %+v", e)
+		t.Errorf("Parse = %+v, want evt_1, a subscription event, created at %v", e, signedAt)
 	}
 	s, err := e.Subscription()
 	if err != nil {
@@ -68,6 +68,8 @@ func TestParseRefuses(t *testing.T) {
 		{"another secret", updated, fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), sign("whsec_b", signedAt, updated)), signedAt, ErrBadSignature},
 		{"a changed body", updated + " ", fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), good), signedAt, ErrBadSignature},
 		{"a changed timestamp", updated, fmt.Sprintf("t=%d,v1=%s", signedAt.Unix()+1, good), signedAt, ErrBadSignature},
+		{"a forgery claiming to be old", updated, fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), sign("whsec_b", signedAt, updated)), signedAt.Add(time.Hour), ErrBadSignature},
+		{"exactly at the tolerance", updated, fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), good), signedAt.Add(DefaultTolerance), nil},
 		{"a replay", updated, fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), good), signedAt.Add(DefaultTolerance + time.Second), ErrStale},
 		{"from the future", updated, fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), good), signedAt.Add(-DefaultTolerance - time.Second), ErrStale},
 	}
@@ -92,10 +94,12 @@ func TestParseWithNoSecretFails(t *testing.T) {
 		"one empty beside a secret": {[]string{"whsec_a", ""}, ""},
 	}
 	for name, tc := range cases {
-		header := fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), sign(tc.key, signedAt, updated))
-		if _, err := (Webhook{Secrets: tc.secrets, Now: now}).Parse([]byte(updated), header); !errors.Is(err, ErrNoSecret) {
-			t.Errorf("%s: err = %v, want ErrNoSecret", name, err)
-		}
+		t.Run(name, func(t *testing.T) {
+			header := fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), sign(tc.key, signedAt, updated))
+			if _, err := (Webhook{Secrets: tc.secrets, Now: now}).Parse([]byte(updated), header); !errors.Is(err, ErrNoSecret) {
+				t.Errorf("err = %v, want ErrNoSecret", err)
+			}
+		})
 	}
 }
 
@@ -119,7 +123,7 @@ func FuzzParse(f *testing.F) {
 func TestParseASignedBodyThatIsNotAnEvent(t *testing.T) {
 	w := Webhook{Secrets: []string{"whsec_a"}, Now: func() time.Time { return signedAt }}
 	for _, body := range []string{`not json`, `{"type":"customer.subscription.updated","data":{"object":"not an object"}}`,
-		`{"type":"customer.subscription.updated","data":{"object":{"id":"sub_1","items":{"data":[]}}}}`} {
+		`{"type":"customer.subscription.updated","data":{"object":{"status":"active","items":{"data":[]}}}}`} {
 		e, err := w.Parse([]byte(body), fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), sign("whsec_a", signedAt, body)))
 		if body == "not json" {
 			if err == nil {
@@ -148,9 +152,11 @@ func TestSubscriptionID(t *testing.T) {
 		"not an object":        {Event{Type: "customer.subscription.updated", Object: []byte(`"sub_1"`)}, "", nil},
 	}
 	for name, tc := range cases {
-		id, err := tc.e.SubscriptionID()
-		if id != tc.want || (tc.want == "") != (err != nil) || (tc.err != nil && !errors.Is(err, tc.err)) {
-			t.Errorf("%s: SubscriptionID = %q, %v", name, id, err)
-		}
+		t.Run(name, func(t *testing.T) {
+			id, err := tc.e.SubscriptionID()
+			if id != tc.want || (tc.want == "") != (err != nil) || (tc.err != nil && !errors.Is(err, tc.err)) {
+				t.Errorf("SubscriptionID = %q, %v", id, err)
+			}
+		})
 	}
 }

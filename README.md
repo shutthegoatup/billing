@@ -3,64 +3,73 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/shutthegoatup/billing.svg)](https://pkg.go.dev/github.com/shutthegoatup/billing)
 [![CI](https://github.com/shutthegoatup/billing/actions/workflows/ci.yml/badge.svg)](https://github.com/shutthegoatup/billing/actions/workflows/ci.yml)
 
-The Stripe Billing side of charging for a product, for Go.
+Charging for a product, for Go, in three packages:
 
-- Customers, and subscriptions to one price in some quantity: create, change the quantity
-  with the proration you choose, cancel now or at the period's end.
-- The customer portal, or only its card-update flow.
-- A subscription's invoices, a page at a time.
-- Webhooks: signature checks with replay protection and rolled secrets, and subscription
-  events read whichever side of Stripe's 2025-03-31.basil change the endpoint is on.
+- `stripe`: a Stripe Billing client, for when Stripe runs the billing engine.
+  - Customers, and subscriptions to one price in some quantity: create, change the quantity
+    with the proration you choose, cancel now or at the period's end.
+  - The customer portal, or only its card-update flow.
+  - A subscription's invoices, a page at a time.
+  - Webhooks: signature checks, a five-minute window against replays, and rolled secrets,
+    and subscription events read whichever side of Stripe's 2025-03-31.basil change the
+    endpoint is on.
+  - Every request is pinned to one Stripe API version (`stripe.APIVersion`).
 - `entitlement`: what a tenant's billing blocks now (nothing, changes, or the plan), from a
   Stripe subscription or from stages after an unpaid due date; and one 402 problem for every
-  request refused because of the plan, its standing or a limit.
-- No dependencies beyond the standard library. Every request is pinned to one Stripe API
-  version (`billing.APIVersion`).
+  request refused because of the plan, its standing or a limit. It knows no provider.
 
-What a subscription buys — plans, tiers, limits, seats — and where it is stored stay in
-the product. The package keeps nothing.
+No dependencies beyond the standard library. What a subscription buys — plans, tiers,
+limits, seats — and where it is stored stay in the product. The packages keep nothing.
 
 Status: v0.x. The API may change between minor versions until v1.
 
 ## Install
 
 ```sh
-go get github.com/shutthegoatup/billing
+go get github.com/shutthegoatup/billing/stripe
 ```
 
-Go 1.27 or later.
+Go 1.26 or later.
 
-## Use
+## Stripe
 
 ```go
-c := &billing.Client{APIKey: os.Getenv("STRIPE_SECRET_KEY")}
+c := &stripe.Client{APIKey: os.Getenv("STRIPE_SECRET_KEY")}
 
-customer, err := c.CreateCustomer(ctx, billing.CustomerParams{
+customer, err := c.CreateCustomer(ctx, stripe.CustomerParams{
 	Name: org.Name, Email: owner.Email, IdempotencyKey: "org:" + org.ID,
 })
-sub, err := c.CreateSubscription(ctx, billing.SubscriptionParams{
-	Customer: customer, Price: seatPrice, Quantity: members,
+sub, err := c.CreateSubscription(ctx, stripe.SubscriptionParams{
+	CustomerID: customer, PriceID: seatPrice, Quantity: members,
 	Metadata:       map[string]string{"org": org.ID},
-	IdempotencyKey: "subscription:" + org.ID,
+	IdempotencyKey: "subscribe:" + attempt.ID, // the host's record of this attempt, not the org
 })
 
-// A member joins.
-sub, err = c.SetQuantity(ctx, sub, members+1, billing.ProrateNextInvoice,
-	"membership:"+membership.ID+":joined")
+// One queued job per subscription, run whenever a member joins or leaves. It counts the
+// seats when it runs, and keys the change with the membership version it counted.
+sub, err = c.SetQuantity(ctx, sub, stripe.QuantityParams{
+	Quantity: org.Members, Proration: stripe.ProrateNextInvoice,
+	IdempotencyKey: fmt.Sprintf("seats:%s:%d", sub.ID, org.MembershipVersion),
+})
 ```
 
 In the webhook handler:
 
 ```go
-hook := billing.Webhook{Secrets: []string{os.Getenv("STRIPE_WEBHOOK_SECRET")}}
+hook := stripe.Webhook{Secrets: []string{os.Getenv("STRIPE_WEBHOOK_SECRET")}}
 
 e, err := hook.Parse(body, r.Header.Get("Stripe-Signature"))
 if err != nil { /* 400 */ }
 if e.IsSubscription() {
 	sub, err := c.Refresh(ctx, e)
+	if err != nil { /* 500: Stripe sends it again */ }
 	// Store sub against sub.Metadata["org"].
 }
 ```
+
+`stripe.Retryable(err)` says whether a failed call may be made again, unchanged, and done
+only once: it follows Stripe's `Stripe-Should-Retry` header, and never says yes to a change
+Stripe may already have made under no idempotency key.
 
 Each event is a poke, and what is stored is the subscription as Stripe has it now. Stripe
 delivers late, twice and out of order, and an event's `created` is in whole seconds, so
@@ -122,8 +131,9 @@ A standing is worked out when it is asked for, never stored, so it cannot go sta
 should happen as a stage begins, such as an email saying the account is now read-only, is
 a job scheduled for `Standing.Next`, which works the standing out again when it runs.
 
-`BlockPlan` means the paid plan grants nothing; the product decides whether that is its
-free plan or a locked account. A `Denial` is an error and an `http.Handler`, written as an
+`BlockPlan` means the paid plan grants nothing. `Check` treats that as a locked account and
+refuses even reads; a product with a free plan to fall back to asks
+`Blocks(entitlement.BlockPlan)` first and checks the free plan's limits instead. A `Denial` is an error and an `http.Handler`, written as an
 RFC 9457 problem with status 402. Find one in an error chain with
 `errors.AsType[*entitlement.Denial](err)`:
 
@@ -146,7 +156,7 @@ first tier.
 
 ## API version
 
-Every request's `Stripe-Version` header is `billing.APIVersion`, unless `Client.Version`
+Every request's `Stripe-Version` header is `stripe.APIVersion`, unless `Client.Version`
 says otherwise. A webhook endpoint has its own
 version, set when it is created; create it with the same one. Subscription events from an
 endpoint on a version before basil still decode, because the period end is read from the

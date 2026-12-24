@@ -32,9 +32,22 @@ jobs:
       - run: go test -race -shuffle=on -cover ./...
       - name: fuzz for a short while
         run: |
-          go test -run '^$' -fuzz '^FuzzParse$' -fuzztime 20s .
-          go test -run '^$' -fuzz '^FuzzDecode$' -fuzztime 20s .
+          go test -run '^$' -fuzz '^FuzzParse$' -fuzztime 20s ./stripe
+          go test -run '^$' -fuzz '^FuzzDecode$' -fuzztime 20s ./stripe
           go test -run '^$' -fuzz '^FuzzPolicyAt$' -fuzztime 20s ./entitlement
+
+  # go.mod names the oldest Go the module supports, which the test job uses; this is the newest.
+  test-stable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+      - run: go vet ./...
+      - run: go test -race -shuffle=on ./...
 
   # Every request, checked against Stripe's OpenAPI spec by stripe-mock.
   contract:
@@ -52,7 +65,7 @@ jobs:
           go-version-file: go.mod
           # The newest patch release, with its security fixes, not a cached older one.
           check-latest: true
-      - run: go test -count=1 -run 'TestEveryRequestIsOneStripeAccepts|TestAnUnknownProrationIsRefused' -v .
+      - run: go test -count=1 -run 'TestEveryRequestIsOneStripeAccepts|TestAnUnknownProrationIsRefused' -v ./stripe
         env:
           STRIPE_MOCK_URL: http://localhost:12111
 
@@ -86,7 +99,7 @@ jobs:
   # requests' titles.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [test, lint, vulnerabilities, contract]
+    needs: [test, test-stable, lint, vulnerabilities, contract]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -101,8 +114,8 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
-          # The newest patch release, with its security fixes, not a cached older one.
+          # The newest Go, which can build every past release for gorelease.
+          go-version: stable
           check-latest: true
       - name: publish the release
         shell: bash
