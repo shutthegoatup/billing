@@ -114,8 +114,8 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
-          # The newest patch release, with its security fixes, not a cached older one.
+          # The newest Go, which can build every past release for gorelease.
+          go-version: stable
           check-latest: true
       - name: publish the release
         shell: bash
