@@ -1,0 +1,23 @@
+# Security
+
+## Reporting a vulnerability
+
+Please report a vulnerability privately, through
+[GitHub's security advisories](https://github.com/shutthegoatup/billing/security/advisories/new),
+not in a public issue. Say what you found, how to reproduce it and which version you used.
+
+You should have an answer within a week. A fix is released as a new version, with an
+advisory that credits you unless you ask otherwise.
+
+## Supported versions
+
+Until v1, only the latest release gets fixes.
+
+## What billing trusts
+
+- Stripe, over TLS, with the secret key it is given.
+- Not a webhook's sender: an event is read only once its signature matches one of the
+  endpoint's secrets, and its timestamp is inside the tolerance. The host limits the body's
+  size before it is read.
+- Not an event's order: Stripe delivers late and out of order, and the host keeps the
+  newest by `Event.Created`.

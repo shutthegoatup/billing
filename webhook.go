@@ -1,0 +1,134 @@
+package billing
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// DefaultTolerance is how far a webhook's signed timestamp may be from now, as in
+// Stripe's own libraries.
+const DefaultTolerance = 5 * time.Minute
+
+var (
+	ErrNoSignature  = errors.New("stripe webhook: no signature")
+	ErrBadSignature = errors.New("stripe webhook: signature does not match")
+	ErrStale        = errors.New("stripe webhook: timestamp outside tolerance")
+)
+
+// Webhook verifies and reads the events Stripe sends to one endpoint.
+type Webhook struct {
+	// Secrets are the endpoint's signing secrets (whsec_…). While a secret is being rolled
+	// both are valid, and an event signed with either is accepted.
+	Secrets []string
+	// Tolerance defaults to [DefaultTolerance].
+	Tolerance time.Duration
+	// Now defaults to time.Now.
+	Now func() time.Time
+}
+
+// Event is one event Stripe sent.
+type Event struct {
+	ID         string
+	Type       string
+	Created    time.Time
+	APIVersion string
+	Object     json.RawMessage
+}
+
+// Parse checks that body was signed by Stripe recently, from its Stripe-Signature header,
+// and reads it. Pass the body exactly as it arrived: any change breaks the signature.
+func (w Webhook) Parse(body []byte, signature string) (Event, error) {
+	if err := w.verify(body, signature); err != nil {
+		return Event{}, err
+	}
+	var raw struct {
+		ID         string `json:"id"`
+		Type       string `json:"type"`
+		Created    int64  `json:"created"`
+		APIVersion string `json:"api_version"`
+		Data       struct {
+			Object json.RawMessage `json:"object"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return Event{}, fmt.Errorf("stripe webhook: %w", err)
+	}
+	return Event{
+		ID:         raw.ID,
+		Type:       raw.Type,
+		Created:    time.Unix(raw.Created, 0).UTC(),
+		APIVersion: raw.APIVersion,
+		Object:     raw.Data.Object,
+	}, nil
+}
+
+func (w Webhook) verify(body []byte, header string) error {
+	if len(w.Secrets) == 0 {
+		return errors.New("stripe webhook: no secret configured")
+	}
+	var ts int64
+	var sigs [][]byte
+	for part := range strings.SplitSeq(header, ",") {
+		k, v, _ := strings.Cut(strings.TrimSpace(part), "=")
+		switch k {
+		case "t":
+			ts, _ = strconv.ParseInt(v, 10, 64)
+		case "v1":
+			if sig, err := hex.DecodeString(v); err == nil {
+				sigs = append(sigs, sig)
+			}
+		}
+	}
+	if ts == 0 || len(sigs) == 0 {
+		return ErrNoSignature
+	}
+	now := time.Now
+	if w.Now != nil {
+		now = w.Now
+	}
+	tolerance := w.Tolerance
+	if tolerance <= 0 {
+		tolerance = DefaultTolerance
+	}
+	if age := now().Sub(time.Unix(ts, 0)).Abs(); age > tolerance {
+		return ErrStale
+	}
+	for _, secret := range w.Secrets {
+		mac := hmac.New(sha256.New, []byte(secret))
+		_, _ = fmt.Fprintf(mac, "%d.", ts)
+		_, _ = mac.Write(body)
+		want := mac.Sum(nil)
+		for _, sig := range sigs {
+			if hmac.Equal(want, sig) {
+				return nil
+			}
+		}
+	}
+	return ErrBadSignature
+}
+
+// IsSubscription reports whether the event is about a subscription, such as
+// customer.subscription.updated, so that [Event.Subscription] can read it.
+func (e Event) IsSubscription() bool {
+	return strings.HasPrefix(e.Type, "customer.subscription.")
+}
+
+// Subscription is the subscription the event carries, as it was when the event was
+// created. Stripe does not deliver events in order: keep the latest by [Event.Created].
+func (e Event) Subscription() (Subscription, error) {
+	if !e.IsSubscription() {
+		return Subscription{}, fmt.Errorf("stripe webhook: %s is not a subscription event", e.Type)
+	}
+	var raw stripeSubscription
+	if err := json.Unmarshal(e.Object, &raw); err != nil {
+		return Subscription{}, fmt.Errorf("stripe webhook: %w", err)
+	}
+	return raw.decode()
+}

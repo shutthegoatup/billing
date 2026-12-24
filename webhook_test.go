@@ -1,0 +1,101 @@
+package billing
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+)
+
+var signedAt = time.Unix(1767225600, 0)
+
+func sign(secret string, at time.Time, body string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	fmt.Fprintf(mac, "%d.%s", at.Unix(), body)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+const updated = `{"id":"evt_1","type":"customer.subscription.updated","created":1767225600,
+	"api_version":"2025-08-27.basil","data":{"object":` + oneItem + `}}`
+
+func TestParseAcceptsAndReadsASignedEvent(t *testing.T) {
+	w := Webhook{Secrets: []string{"whsec_a"}, Now: func() time.Time { return signedAt.Add(time.Minute) }}
+	e, err := w.Parse([]byte(updated), fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), sign("whsec_a", signedAt, updated)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.ID != "evt_1" || !e.IsSubscription() || !e.Created.Equal(signedAt) {
+		t.Errorf("event %+v", e)
+	}
+	s, err := e.Subscription()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.ID != "sub_1" || s.Quantity != 6 || s.CurrentPeriodEnd == nil {
+		t.Errorf("subscription %+v", s)
+	}
+}
+
+func TestParseWhileASecretIsRolled(t *testing.T) {
+	now := func() time.Time { return signedAt }
+	header := fmt.Sprintf("t=%d,v1=%s,v1=%s", signedAt.Unix(),
+		sign("whsec_new", signedAt, updated), sign("whsec_old", signedAt, updated))
+	for _, secrets := range [][]string{{"whsec_old"}, {"whsec_new"}, {"whsec_other", "whsec_old"}} {
+		if _, err := (Webhook{Secrets: secrets, Now: now}).Parse([]byte(updated), header); err != nil {
+			t.Errorf("secrets %v: %v", secrets, err)
+		}
+	}
+}
+
+func TestParseRefuses(t *testing.T) {
+	good := sign("whsec_a", signedAt, updated)
+	cases := []struct {
+		name   string
+		body   string
+		header string
+		now    time.Time
+		want   error
+	}{
+		{"no header", updated, "", signedAt, ErrNoSignature},
+		{"no v1", updated, fmt.Sprintf("t=%d,v0=%s", signedAt.Unix(), good), signedAt, ErrNoSignature},
+		{"another secret", updated, fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), sign("whsec_b", signedAt, updated)), signedAt, ErrBadSignature},
+		{"a changed body", updated + " ", fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), good), signedAt, ErrBadSignature},
+		{"a changed timestamp", updated, fmt.Sprintf("t=%d,v1=%s", signedAt.Unix()+1, good), signedAt, ErrBadSignature},
+		{"a replay", updated, fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), good), signedAt.Add(DefaultTolerance + time.Second), ErrStale},
+		{"from the future", updated, fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), good), signedAt.Add(-DefaultTolerance - time.Second), ErrStale},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := Webhook{Secrets: []string{"whsec_a"}, Now: func() time.Time { return tc.now }}
+			if _, err := w.Parse([]byte(tc.body), tc.header); !errors.Is(err, tc.want) {
+				t.Errorf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseWithNoSecretFails(t *testing.T) {
+	if _, err := (Webhook{}).Parse([]byte(updated), "t=1,v1=00"); err == nil {
+		t.Error("an endpoint with no secret accepted an event")
+	}
+}
+
+func TestSubscriptionOfAnotherEventFails(t *testing.T) {
+	if _, err := (Event{Type: "invoice.paid"}).Subscription(); err == nil {
+		t.Error("read a subscription from invoice.paid")
+	}
+}
+
+func FuzzParse(f *testing.F) {
+	f.Add([]byte(updated), "t=1767225600,v1=00")
+	w := Webhook{Secrets: []string{"whsec_a"}, Now: func() time.Time { return signedAt }}
+	f.Fuzz(func(t *testing.T, body []byte, header string) {
+		e, err := w.Parse(body, header)
+		if err == nil {
+			_, _ = e.Subscription()
+		}
+	})
+}

@@ -1,0 +1,110 @@
+package entitlement
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+const day = 24 * time.Hour
+
+var invoiced = Policy{
+	{Name: "locked", After: 37 * day, Block: BlockChanges | BlockPlan},
+	{Name: "grace", After: 0},
+	{Name: "read_only", After: 7 * day, Block: BlockChanges},
+}
+
+func TestPolicyAt(t *testing.T) {
+	due := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
+	cases := []struct {
+		now        time.Time
+		stage      string
+		reads      bool
+		writes     bool
+		next       time.Time
+		hasNoStage bool
+	}{
+		{now: due.Add(-time.Second), stage: "active", reads: true, writes: true, next: due},
+		{now: due, stage: "grace", reads: true, writes: true, next: due.Add(7 * day)},
+		{now: due.Add(7*day - time.Second), stage: "grace", reads: true, writes: true, next: due.Add(7 * day)},
+		{now: due.Add(7 * day), stage: "read_only", reads: true, writes: false, next: due.Add(37 * day)},
+		{now: due.Add(37 * day), stage: "locked", reads: false, writes: false, hasNoStage: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.now.Sub(due).String(), func(t *testing.T) {
+			st := invoiced.At(due, tc.now)
+			if st.Stage != tc.stage || st.Allows(false) != tc.reads || st.Allows(true) != tc.writes {
+				t.Errorf("At = %+v", st)
+			}
+			switch {
+			case tc.hasNoStage && st.Next != nil:
+				t.Errorf("Next = %v after the last stage", st.Next)
+			case !tc.hasNoStage && (st.Next == nil || !st.Next.Equal(tc.next)):
+				t.Errorf("Next = %v, want %v", st.Next, tc.next)
+			}
+		})
+	}
+}
+
+func TestNothingOwedIsActive(t *testing.T) {
+	if st := invoiced.At(time.Time{}, time.Now()); st.Stage != "active" || st.Block != 0 {
+		t.Errorf("At = %+v", st)
+	}
+}
+
+func TestCheckNamesTheStage(t *testing.T) {
+	st := Standing{Stage: "read_only", Block: BlockChanges}
+	if err := st.Check(false); err != nil {
+		t.Errorf("a read was refused: %v", err)
+	}
+	d, ok := As(fmt.Errorf("creating a workspace: %w", st.Check(true)))
+	if !ok || d.Reason != ReasonStanding || d.Stage != "read_only" {
+		t.Errorf("denial %+v", d)
+	}
+}
+
+func TestDenialIsAProblem(t *testing.T) {
+	d := Limit("members", 5, 5)
+	d.Required, d.UpgradeURL = "team", "https://app.example/billing"
+	rec := httptest.NewRecorder()
+	d.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/members", nil))
+
+	if rec.Code != http.StatusPaymentRequired || rec.Header().Get("Content-Type") != "application/problem+json" {
+		t.Errorf("wrote %d %s", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"type": ProblemType, "title": "Not entitled", "status": 402.0,
+		"detail": "your plan's members limit of 5 is reached",
+		"reason": "limit", "feature": "members", "required": "team", "limit": 5.0, "used": 5.0,
+		"upgrade_url": "https://app.example/billing",
+	}
+	if len(got) != len(want) {
+		t.Errorf("problem %v", got)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %v, want %v", k, got[k], v)
+		}
+	}
+}
+
+func TestDetail(t *testing.T) {
+	cases := map[string]*Denial{
+		"gift-cards needs the pro plan":           Feature("gift-cards", "pro"),
+		"exports is not included in your plan":    Feature("exports", ""),
+		"your account is locked until it is paid": {Reason: ReasonStanding, Stage: "locked"},
+		"a sentence of the host's own":            {Reason: ReasonFeature, Detail: "a sentence of the host's own"},
+	}
+	for want, d := range cases {
+		if got := d.Error(); got != want {
+			t.Errorf("Error = %q, want %q", got, want)
+		}
+	}
+}
