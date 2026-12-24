@@ -22,7 +22,7 @@ OpenAPI spec, and fail on any parameter the spec does not allow:
 
 ```sh
 docker run --rm -p 127.0.0.1:12111:12111 stripe/stripe-mock:v0.208.0
-STRIPE_MOCK_URL=http://127.0.0.1:12111 go test -run 'TestEveryRequest|TestAnUnknownProration' .
+STRIPE_MOCK_URL=http://127.0.0.1:12111 go test -run 'TestEveryRequest|TestAnUnknownProration' ./stripe
 ```
 
 - Add a test that fails without your change.

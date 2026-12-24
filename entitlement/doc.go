@@ -3,7 +3,7 @@
 //
 // A [Standing] is what billing blocks: nothing, changes (the tenant may read but not
 // write), or the plan itself (it grants nothing). It comes from a provider, such as
-// [github.com/shutthegoatup/billing.Subscription.Standing], or from a [Policy] of stages
+// [github.com/shutthegoatup/billing/stripe.Subscription.Standing], or from a [Policy] of stages
 // after an unpaid due date for a tenant invoiced by hand.
 //
 // [Standing.Check] treats a blocked plan as a locked account and refuses even reads. A

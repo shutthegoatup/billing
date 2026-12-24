@@ -1,4 +1,4 @@
-package billing
+package stripe
 
 import (
 	"context"
@@ -60,14 +60,14 @@ func (e *Error) Error() string {
 		msg = http.StatusText(e.HTTPStatus)
 	}
 	if e.Code != "" {
-		return fmt.Sprintf("billing: stripe %d %s: %s", e.HTTPStatus, e.Code, msg)
+		return fmt.Sprintf("stripe: %d %s: %s", e.HTTPStatus, e.Code, msg)
 	}
-	return fmt.Sprintf("billing: stripe %d: %s", e.HTTPStatus, msg)
+	return fmt.Sprintf("stripe: %d: %s", e.HTTPStatus, msg)
 }
 
 // ErrNotFound is Stripe saying the object does not exist: errors.Is reports an [*Error] that
 // is a 404 as ErrNotFound.
-var ErrNotFound = errors.New("billing: not found")
+var ErrNotFound = errors.New("stripe: not found")
 
 // Is reports whether e is target, for [ErrNotFound].
 func (e *Error) Is(target error) bool {
@@ -125,7 +125,7 @@ func checkBaseURL(base string) error {
 	if err == nil && (u.Scheme == "https" || u.Scheme == "http" && isLoopback(u.Hostname())) {
 		return nil
 	}
-	return fmt.Errorf("billing: BaseURL %q is not https, or http to this machine", base)
+	return fmt.Errorf("stripe: BaseURL %q is not https, or http to this machine", base)
 }
 
 func isLoopback(host string) bool {
@@ -136,7 +136,7 @@ func isLoopback(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-var errNoAPIKey = errors.New("billing: no API key")
+var errNoAPIKey = errors.New("stripe: no API key")
 
 // call is one request to Stripe.
 type call struct {
@@ -172,7 +172,7 @@ func (c *Client) do(ctx context.Context, r call, out any) error {
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
-		return fmt.Errorf("billing: %w", err)
+		return fmt.Errorf("stripe: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	version := c.Version
@@ -193,12 +193,12 @@ func (c *Client) do(ctx context.Context, r call, out any) error {
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return unanswered(repeatable, fmt.Errorf("billing: %s %s: %w", method, path, err))
+		return unanswered(repeatable, fmt.Errorf("stripe: %s %s: %w", method, path, err))
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
 	if err != nil {
-		return unanswered(repeatable, fmt.Errorf("billing: %s %s: reading response: %w", method, path, err))
+		return unanswered(repeatable, fmt.Errorf("stripe: %s %s: reading response: %w", method, path, err))
 	}
 	if resp.StatusCode >= 300 {
 		var wrapped struct {
@@ -216,7 +216,7 @@ func (c *Client) do(ctx context.Context, r call, out any) error {
 		return nil
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("billing: %s %s: decoding response: %w", method, path, err)
+		return fmt.Errorf("stripe: %s %s: decoding response: %w", method, path, err)
 	}
 	return nil
 }
@@ -225,7 +225,7 @@ func (c *Client) do(ctx context.Context, r call, out any) error {
 func setMetadata(form url.Values, metadata map[string]string) error {
 	for k, v := range metadata {
 		if k == "" || strings.ContainsAny(k, "[]") {
-			return fmt.Errorf("billing: metadata key %q is empty or has a bracket", k)
+			return fmt.Errorf("stripe: metadata key %q is empty or has a bracket", k)
 		}
 		form.Set("metadata["+k+"]", v)
 	}

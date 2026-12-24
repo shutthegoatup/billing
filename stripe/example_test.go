@@ -1,4 +1,4 @@
-package billing_test
+package stripe_test
 
 import (
 	"context"
@@ -11,8 +11,8 @@ import (
 	"net/http/httptest"
 	"time"
 
-	"github.com/shutthegoatup/billing"
 	"github.com/shutthegoatup/billing/entitlement"
+	"github.com/shutthegoatup/billing/stripe"
 )
 
 // stripeAPI stands in for api.stripe.com in the examples.
@@ -24,11 +24,11 @@ func stripeAPI() *httptest.Server {
 }
 
 func ExampleClient_CreateSubscription() {
-	stripe := stripeAPI()
-	defer stripe.Close()
-	c := &billing.Client{APIKey: "sk_test_…", BaseURL: stripe.URL}
+	api := stripeAPI()
+	defer api.Close()
+	c := &stripe.Client{APIKey: "sk_test_…", BaseURL: api.URL}
 
-	sub, err := c.CreateSubscription(context.Background(), billing.SubscriptionParams{
+	sub, err := c.CreateSubscription(context.Background(), stripe.SubscriptionParams{
 		CustomerID:     "cus_1",
 		PriceID:        "price_seat",
 		Quantity:       6,
@@ -44,14 +44,14 @@ func ExampleClient_CreateSubscription() {
 }
 
 func ExampleClient_SetQuantity() {
-	stripe := stripeAPI()
-	defer stripe.Close()
-	c := &billing.Client{APIKey: "sk_test_…", BaseURL: stripe.URL}
-	sub := billing.Subscription{ID: "sub_1", ItemID: "si_1", Quantity: 5}
+	api := stripeAPI()
+	defer api.Close()
+	c := &stripe.Client{APIKey: "sk_test_…", BaseURL: api.URL}
+	sub := stripe.Subscription{ID: "sub_1", ItemID: "si_1", Quantity: 5}
 
 	// Counted when the job runs, and keyed with the membership version it was counted from:
 	// a retry of this count is the same change, and a later count has a new key.
-	sub, err := c.SetQuantity(context.Background(), sub, billing.QuantityParams{Quantity: 6, Proration: billing.ProrateNextInvoice, IdempotencyKey: "seats:sub_1:9"})
+	sub, err := c.SetQuantity(context.Background(), sub, stripe.QuantityParams{Quantity: 6, Proration: stripe.ProrateNextInvoice, IdempotencyKey: "seats:sub_1:9"})
 	if err != nil {
 		fmt.Println(err)
 		return
@@ -70,7 +70,7 @@ func ExampleWebhook_Parse() {
 	fmt.Fprintf(mac, "%d.%s", at.Unix(), body)
 	signature := fmt.Sprintf("t=%d,v1=%s", at.Unix(), hex.EncodeToString(mac.Sum(nil)))
 
-	hook := billing.Webhook{Secrets: []string{secret}, Now: func() time.Time { return at }}
+	hook := stripe.Webhook{Secrets: []string{secret}, Now: func() time.Time { return at }}
 	e, err := hook.Parse(body, signature)
 	if err != nil {
 		fmt.Println(err)
@@ -87,15 +87,15 @@ func ExampleWebhook_Parse() {
 }
 
 func ExampleClient_AllInvoices() {
-	stripe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("starting_after") == "" {
 			_, _ = io.WriteString(w, `{"has_more":true,"data":[{"id":"in_2","total":3000,"currency":"gbp"}]}`)
 			return
 		}
 		_, _ = io.WriteString(w, `{"has_more":false,"data":[{"id":"in_1","total":2500,"currency":"gbp"}]}`)
 	}))
-	defer stripe.Close()
-	c := &billing.Client{APIKey: "sk_test_…", BaseURL: stripe.URL}
+	defer api.Close()
+	c := &stripe.Client{APIKey: "sk_test_…", BaseURL: api.URL}
 
 	for inv, err := range c.AllInvoices(context.Background(), "sub_1") {
 		if err != nil {
@@ -110,13 +110,13 @@ func ExampleClient_AllInvoices() {
 }
 
 func ExampleClient_Refresh() {
-	stripe := stripeAPI()
-	defer stripe.Close()
-	c := &billing.Client{APIKey: "sk_test_…", BaseURL: stripe.URL}
+	api := stripeAPI()
+	defer api.Close()
+	c := &stripe.Client{APIKey: "sk_test_…", BaseURL: api.URL}
 
 	// e is an event from Webhook.Parse. Its snapshot says past_due, but by the time it
 	// arrives the customer has paid: Refresh stores what Stripe has now.
-	e := billing.Event{ID: "evt_1", Type: "customer.subscription.updated",
+	e := stripe.Event{ID: "evt_1", Type: "customer.subscription.updated",
 		Object: []byte(`{"id":"sub_1","status":"past_due"}`)}
 	sub, err := c.Refresh(context.Background(), e)
 	if err != nil {
@@ -130,7 +130,7 @@ func ExampleClient_Refresh() {
 // A webhook handler that queues its work verifies the event first, while its signature is
 // fresh, and queues only the subscription's id.
 func ExampleEvent_SubscriptionID() {
-	e := billing.Event{ID: "evt_1", Type: "customer.subscription.updated",
+	e := stripe.Event{ID: "evt_1", Type: "customer.subscription.updated",
 		Object: []byte(`{"id":"sub_1","status":"past_due"}`)}
 
 	id, err := e.SubscriptionID()
@@ -145,15 +145,15 @@ func ExampleEvent_SubscriptionID() {
 }
 
 func ExampleRetryable() {
-	stripe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
-	defer stripe.Close()
-	c := &billing.Client{APIKey: "sk_test_…", BaseURL: stripe.URL}
+	defer api.Close()
+	c := &stripe.Client{APIKey: "sk_test_…", BaseURL: api.URL}
 
 	_, err := c.GetSubscription(context.Background(), "sub_1")
-	if billing.Retryable(err) {
+	if stripe.Retryable(err) {
 		fmt.Println("retry later:", err)
 	}
-	// Output: retry later: billing: stripe 503: Service Unavailable
+	// Output: retry later: stripe: 503: Service Unavailable
 }

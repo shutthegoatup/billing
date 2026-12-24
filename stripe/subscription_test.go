@@ -1,4 +1,4 @@
-package billing
+package stripe
 
 import (
 	"encoding/json"
@@ -384,9 +384,9 @@ func TestPortalWithEverything(t *testing.T) {
 
 func TestErrorMessages(t *testing.T) {
 	cases := map[string]*Error{
-		"billing: stripe 402 card_declined: Your card was declined.": {HTTPStatus: 402, Code: "card_declined", Message: "Your card was declined."},
-		"billing: stripe 400: bad request":                           {HTTPStatus: 400, Message: "bad request"},
-		"billing: stripe 404 resource_missing: Not Found":            {HTTPStatus: 404, Code: "resource_missing"},
+		"stripe: 402 card_declined: Your card was declined.": {HTTPStatus: 402, Code: "card_declined", Message: "Your card was declined."},
+		"stripe: 400: bad request":                           {HTTPStatus: 400, Message: "bad request"},
+		"stripe: 404 resource_missing: Not Found":            {HTTPStatus: 404, Code: "resource_missing"},
 	}
 	for want, e := range cases {
 		t.Run(want, func(t *testing.T) {

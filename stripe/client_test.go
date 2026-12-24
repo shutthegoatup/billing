@@ -1,4 +1,4 @@
-package billing
+package stripe
 
 import (
 	"context"
@@ -52,7 +52,7 @@ func TestRequestFailures(t *testing.T) {
 			name:    "an error with no body",
 			handler: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) },
 			check: func(t *testing.T, err error) {
-				if e, ok := errors.AsType[*Error](err); !ok || e.HTTPStatus != 502 || !Retryable(err) || e.Error() != "billing: stripe 502: Bad Gateway" {
+				if e, ok := errors.AsType[*Error](err); !ok || e.HTTPStatus != 502 || !Retryable(err) || e.Error() != "stripe: 502: Bad Gateway" {
 					t.Errorf("err = %v", err)
 				}
 			},
@@ -105,7 +105,7 @@ func TestAnUnreachableStripeIsAnError(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	srv.Close()
 	_, err := (&Client{APIKey: "sk_test", BaseURL: srv.URL}).GetSubscription(t.Context(), "sub_1")
-	if _, ok := errors.AsType[*Error](err); err == nil || ok || !strings.HasPrefix(err.Error(), "billing: GET /v1/subscriptions/sub_1: ") {
+	if _, ok := errors.AsType[*Error](err); err == nil || ok || !strings.HasPrefix(err.Error(), "stripe: GET /v1/subscriptions/sub_1: ") {
 		t.Errorf("err = %v, want a transport error", err)
 	}
 }

@@ -1,4 +1,4 @@
-package billing
+package stripe
 
 import (
 	"context"
@@ -86,13 +86,13 @@ type stripeSubscription struct {
 
 // ErrNotOneItem is [Client.SetQuantity] given a subscription with more or fewer than one
 // item, such as one given a second price in Stripe's dashboard. Retrying will not help.
-var ErrNotOneItem = errors.New("billing: subscription does not have exactly one item")
+var ErrNotOneItem = errors.New("stripe: subscription does not have exactly one item")
 
 // decode reads a subscription whatever its items, so that its status is always stored:
 // one that failed to read would keep the access it had.
 func (raw stripeSubscription) decode() (Subscription, error) {
 	if raw.ID == "" {
-		return Subscription{}, errors.New("billing: subscription has no id")
+		return Subscription{}, errors.New("stripe: subscription has no id")
 	}
 	s := Subscription{
 		ID:                raw.ID,
@@ -173,7 +173,7 @@ const (
 // CreateSubscription starts a subscription to one price.
 func (c *Client) CreateSubscription(ctx context.Context, p SubscriptionParams) (Subscription, error) {
 	if p.Quantity < 1 {
-		return Subscription{}, fmt.Errorf("billing: quantity %d is less than 1", p.Quantity)
+		return Subscription{}, fmt.Errorf("stripe: quantity %d is less than 1", p.Quantity)
 	}
 	form := url.Values{
 		"customer":           {p.CustomerID},
@@ -231,7 +231,7 @@ func (c *Client) SetQuantity(ctx context.Context, s Subscription, p QuantityPara
 		return Subscription{}, fmt.Errorf("%w: %s", ErrNotOneItem, s.ID)
 	}
 	if p.Quantity < 1 {
-		return Subscription{}, fmt.Errorf("billing: quantity %d is less than 1", p.Quantity)
+		return Subscription{}, fmt.Errorf("stripe: quantity %d is less than 1", p.Quantity)
 	}
 	form := url.Values{
 		"items[0][id]":       {s.ItemID},
@@ -268,7 +268,7 @@ func (c *Client) setCancelAtPeriodEnd(ctx context.Context, id string, cancel boo
 // where a GET lists subscriptions and a POST creates one.
 func (c *Client) subscription(ctx context.Context, id string, r call) (Subscription, error) {
 	if id == "" {
-		return Subscription{}, errors.New("billing: no subscription id")
+		return Subscription{}, errors.New("stripe: no subscription id")
 	}
 	r.path = "/v1/subscriptions/" + url.PathEscape(id)
 	return c.decodeSubscription(ctx, r)

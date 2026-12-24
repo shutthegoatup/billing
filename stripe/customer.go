@@ -1,4 +1,4 @@
-package billing
+package stripe
 
 import (
 	"context"
@@ -114,7 +114,7 @@ type InvoiceParams struct {
 func (c *Client) Invoices(ctx context.Context, p InvoiceParams) (invoices []Invoice, more bool, err error) {
 	// Without it Stripe lists every customer's invoices.
 	if p.SubscriptionID == "" {
-		return nil, false, errors.New("billing: no subscription id")
+		return nil, false, errors.New("stripe: no subscription id")
 	}
 	form := url.Values{"subscription": {p.SubscriptionID}}
 	if p.Limit > 0 {

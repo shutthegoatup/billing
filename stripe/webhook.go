@@ -1,4 +1,4 @@
-package billing
+package stripe
 
 import (
 	"context"
@@ -21,16 +21,16 @@ const DefaultTolerance = 5 * time.Minute
 var (
 	// ErrNoSecret is a [Webhook] with no secrets, or an empty one, such as from an unset
 	// environment variable: an empty key is one anyone can sign with.
-	ErrNoSecret = errors.New("billing: webhook: a signing secret is missing")
+	ErrNoSecret = errors.New("stripe: webhook: a signing secret is missing")
 	// ErrNoSignature is a Stripe-Signature header without a timestamp or a v1 signature.
-	ErrNoSignature = errors.New("billing: webhook: no signature")
+	ErrNoSignature = errors.New("stripe: webhook: no signature")
 	// ErrBadSignature is a body that none of the secrets signed.
-	ErrBadSignature = errors.New("billing: webhook: signature does not match")
+	ErrBadSignature = errors.New("stripe: webhook: signature does not match")
 	// ErrStale is a signed body whose timestamp is further from now than the tolerance,
 	// such as one replayed.
-	ErrStale = errors.New("billing: webhook: timestamp outside tolerance")
+	ErrStale = errors.New("stripe: webhook: timestamp outside tolerance")
 	// ErrNotSubscription is an event that is not about a subscription.
-	ErrNotSubscription = errors.New("billing: webhook: not a subscription event")
+	ErrNotSubscription = errors.New("stripe: webhook: not a subscription event")
 )
 
 // Webhook verifies and reads the events Stripe sends to one endpoint.
@@ -71,7 +71,7 @@ func (w Webhook) Parse(body []byte, header string) (Event, error) {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return Event{}, fmt.Errorf("billing: webhook: %w", err)
+		return Event{}, fmt.Errorf("stripe: webhook: %w", err)
 	}
 	return Event{
 		ID:         raw.ID,
@@ -148,7 +148,7 @@ func (e Event) Subscription() (Subscription, error) {
 	}
 	var raw stripeSubscription
 	if err := json.Unmarshal(e.Object, &raw); err != nil {
-		return Subscription{}, fmt.Errorf("billing: webhook: %w", err)
+		return Subscription{}, fmt.Errorf("stripe: webhook: %w", err)
 	}
 	return raw.decode()
 }
@@ -179,10 +179,10 @@ func (e Event) SubscriptionID() (string, error) {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(e.Object, &object); err != nil {
-		return "", fmt.Errorf("billing: webhook %s: %w", e.ID, err)
+		return "", fmt.Errorf("stripe: webhook %s: %w", e.ID, err)
 	}
 	if object.ID == "" {
-		return "", fmt.Errorf("billing: webhook %s names no subscription", e.ID)
+		return "", fmt.Errorf("stripe: webhook %s names no subscription", e.ID)
 	}
 	return object.ID, nil
 }

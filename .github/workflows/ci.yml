@@ -32,8 +32,8 @@ jobs:
       - run: go test -race -shuffle=on -cover ./...
       - name: fuzz for a short while
         run: |
-          go test -run '^$' -fuzz '^FuzzParse$' -fuzztime 20s .
-          go test -run '^$' -fuzz '^FuzzDecode$' -fuzztime 20s .
+          go test -run '^$' -fuzz '^FuzzParse$' -fuzztime 20s ./stripe
+          go test -run '^$' -fuzz '^FuzzDecode$' -fuzztime 20s ./stripe
           go test -run '^$' -fuzz '^FuzzPolicyAt$' -fuzztime 20s ./entitlement
 
   # go.mod names the oldest Go the module supports, which the test job uses; this is the newest.
@@ -65,7 +65,7 @@ jobs:
           go-version-file: go.mod
           # The newest patch release, with its security fixes, not a cached older one.
           check-latest: true
-      - run: go test -count=1 -run 'TestEveryRequestIsOneStripeAccepts|TestAnUnknownProrationIsRefused' -v .
+      - run: go test -count=1 -run 'TestEveryRequestIsOneStripeAccepts|TestAnUnknownProrationIsRefused' -v ./stripe
         env:
           STRIPE_MOCK_URL: http://localhost:12111
 
