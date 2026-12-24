@@ -35,10 +35,10 @@ Go 1.27 or later.
 ```go
 c := &billing.Client{APIKey: os.Getenv("STRIPE_SECRET_KEY")}
 
-customer, err := c.CreateCustomer(ctx, billing.NewCustomer{
+customer, err := c.CreateCustomer(ctx, billing.CustomerParams{
 	Name: org.Name, Email: owner.Email, IdempotencyKey: "org:" + org.ID,
 })
-sub, err := c.CreateSubscription(ctx, billing.NewSubscription{
+sub, err := c.CreateSubscription(ctx, billing.SubscriptionParams{
 	Customer: customer, Price: seatPrice, Quantity: members,
 	Metadata:       map[string]string{"org": org.ID},
 	IdempotencyKey: "subscription:" + org.ID,
@@ -97,7 +97,11 @@ st = entitlement.Policy{
 	{Name: "locked", After: 37 * day, Block: entitlement.BlockChanges | entitlement.BlockPlan},
 }.At(studio.RenewalDue, time.Now())
 
-if err := st.Check(r.Method != http.MethodGet); err != nil {
+access := entitlement.Write
+if r.Method == http.MethodGet {
+	access = entitlement.Read
+}
+if err := st.Check(access); err != nil {
 	return err // an *entitlement.Denial
 }
 if !plan.Includes("gift-cards") {
@@ -114,7 +118,8 @@ a job scheduled for `Standing.Next`, which works the standing out again when it 
 
 `BlockPlan` means the paid plan grants nothing; the product decides whether that is its
 free plan or a locked account. A `Denial` is an error and an `http.Handler`, written as an
-RFC 9457 problem with status 402:
+RFC 9457 problem with status 402. Find one in an error chain with
+`errors.AsType[*entitlement.Denial](err)`:
 
 ```json
 {"type": "https://shutthegoatup.com/problems/not-entitled", "title": "Not entitled",

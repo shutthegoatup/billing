@@ -21,10 +21,10 @@ func ExamplePolicy_At() {
 	for _, days := range []int{-1, 0, 7, 37} {
 		st := invoiced.At(due, due.Add(time.Duration(days)*day))
 		next := "-"
-		if st.Next != nil {
+		if !st.Next.IsZero() {
 			next = st.Next.Format(time.DateOnly)
 		}
-		fmt.Printf("day %3d: %-9s reads %-5v writes %-5v next %s\n", days, st.Stage, st.Allows(false), st.Allows(true), next)
+		fmt.Printf("day %3d: %-9s reads %-5v writes %-5v next %s\n", days, st.Stage, st.Allows(entitlement.Read), st.Allows(entitlement.Write), next)
 	}
 	// Output:
 	// day  -1: active    reads true  writes true  next 2026-03-01
@@ -42,7 +42,7 @@ func ExampleDenial() {
 	}
 
 	err := fmt.Errorf("creating a workspace: %w", createWorkspace(3, 3))
-	if d, ok := entitlement.As(err); ok {
+	if d, ok := errors.AsType[*entitlement.Denial](err); ok {
 		rec := httptest.NewRecorder()
 		d.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/workspaces", nil))
 		fmt.Println(rec.Code, rec.Header().Get("Content-Type"))
@@ -55,9 +55,9 @@ func ExampleDenial() {
 
 func ExampleStanding_Check() {
 	readOnly := entitlement.Standing{Stage: "read_only", Block: entitlement.BlockChanges}
-	fmt.Println(readOnly.Check(false))
+	fmt.Println(readOnly.Check(entitlement.Read))
 
-	err := readOnly.Check(true)
+	err := readOnly.Check(entitlement.Write)
 	var d *entitlement.Denial
 	fmt.Println(errors.As(err, &d), d.Reason, err)
 	// Output:

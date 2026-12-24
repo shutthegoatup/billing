@@ -8,8 +8,8 @@
 // given against its own tenant.
 //
 //	c := &billing.Client{APIKey: key}
-//	customer, err := c.CreateCustomer(ctx, billing.NewCustomer{Name: org.Name, IdempotencyKey: org.ID})
-//	sub, err := c.CreateSubscription(ctx, billing.NewSubscription{
+//	customer, err := c.CreateCustomer(ctx, billing.CustomerParams{Name: org.Name, IdempotencyKey: org.ID})
+//	sub, err := c.CreateSubscription(ctx, billing.SubscriptionParams{
 //		Customer: customer, Price: priceID, Quantity: seats,
 //		Metadata: map[string]string{"org": org.ID}, IdempotencyKey: subscriptionID,
 //	})
@@ -19,11 +19,20 @@
 // that events delivered late, twice or out of order all end at the current state.
 //
 //	e, err := hook.Parse(body, r.Header.Get("Stripe-Signature"))
+//	if err != nil {
+//		return err // 400: Stripe will send it again
+//	}
 //	if e.IsSubscription() {
 //		sub, err := c.Refresh(ctx, e)
-//		// store sub against sub.Metadata["org"]
+//		if err != nil {
+//			return err // 500: Stripe will send it again
+//		}
+//		store(sub.Metadata["org"], sub)
 //	}
-//	err = sub.Standing().Check(writes) // nil, or an entitlement.Denial
+//
+// and a request is checked against what was stored:
+//
+//	err := stored.Standing().Check(entitlement.Write) // nil, or an *entitlement.Denial
 //
 // Prices are configured in Stripe. A price that is free for the first few units and paid
 // after, such as five free seats, is a graduated tiered price, and the host sends the

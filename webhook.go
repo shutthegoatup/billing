@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,9 +19,14 @@ import (
 const DefaultTolerance = 5 * time.Minute
 
 var (
+	// ErrNoSecret is a [Webhook] with no secrets, or an empty one, such as from an unset
+	// environment variable: an empty key is one anyone can sign with.
+	ErrNoSecret     = errors.New("stripe webhook: a signing secret is missing")
 	ErrNoSignature  = errors.New("stripe webhook: no signature")
 	ErrBadSignature = errors.New("stripe webhook: signature does not match")
 	ErrStale        = errors.New("stripe webhook: timestamp outside tolerance")
+	// ErrNotSubscription is an event that is not about a subscription.
+	ErrNotSubscription = errors.New("stripe webhook: not a subscription event")
 )
 
 // Webhook verifies and reads the events Stripe sends to one endpoint.
@@ -30,7 +36,7 @@ type Webhook struct {
 	Secrets []string
 	// Tolerance defaults to [DefaultTolerance].
 	Tolerance time.Duration
-	// Now defaults to time.Now.
+	// Now defaults to time.Now. Set it to replay a stored event, or in a test.
 	Now func() time.Time
 }
 
@@ -71,8 +77,8 @@ func (w Webhook) Parse(body []byte, signature string) (Event, error) {
 }
 
 func (w Webhook) verify(body []byte, header string) error {
-	if len(w.Secrets) == 0 {
-		return errors.New("stripe webhook: no secret configured")
+	if len(w.Secrets) == 0 || slices.Contains(w.Secrets, "") {
+		return ErrNoSecret
 	}
 	var ts int64
 	var sigs [][]byte
@@ -121,12 +127,12 @@ func (e Event) IsSubscription() bool {
 	return strings.HasPrefix(e.Type, "customer.subscription.")
 }
 
-// Subscription is the subscription the event carries, as it was when the event was
+// Subscription returns the subscription the event carries, as it was when the event was
 // created. Stripe does not deliver events in order, and Created is in whole seconds, so two
 // events can tie: to store what a subscription is now, use [Client.Refresh].
 func (e Event) Subscription() (Subscription, error) {
 	if !e.IsSubscription() {
-		return Subscription{}, fmt.Errorf("stripe webhook: %s is not a subscription event", e.Type)
+		return Subscription{}, fmt.Errorf("%w: %s", ErrNotSubscription, e.Type)
 	}
 	var raw stripeSubscription
 	if err := json.Unmarshal(e.Object, &raw); err != nil {
@@ -135,12 +141,12 @@ func (e Event) Subscription() (Subscription, error) {
 	return raw.decode()
 }
 
-// Refresh is the subscription a subscription event is about, as Stripe has it now. A host
+// Refresh returns the subscription a subscription event is about, as Stripe has it now. A host
 // that stores what Refresh returns, for every event, needs no ordering: a late or repeated
 // event fetches the same current state, and a missed one is made good by the next.
 func (c *Client) Refresh(ctx context.Context, e Event) (Subscription, error) {
 	if !e.IsSubscription() {
-		return Subscription{}, fmt.Errorf("stripe webhook: %s is not a subscription event", e.Type)
+		return Subscription{}, fmt.Errorf("%w: %s", ErrNotSubscription, e.Type)
 	}
 	var object struct {
 		ID string `json:"id"`

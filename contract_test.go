@@ -23,21 +23,21 @@ func TestEveryRequestIsOneStripeAccepts(t *testing.T) {
 	c := stripeMock(t)
 	ctx := context.Background()
 
-	customer, err := c.CreateCustomer(ctx, NewCustomer{
+	customer, err := c.CreateCustomer(ctx, CustomerParams{
 		Name: "Studio", Email: "owner@example.com", Metadata: map[string]string{"org": "42"}, IdempotencyKey: "org:42",
 	})
 	if err != nil || customer == "" {
 		t.Fatalf("CreateCustomer: %q %v", customer, err)
 	}
 
-	sub, err := c.CreateSubscription(ctx, NewSubscription{
+	sub, err := c.CreateSubscription(ctx, SubscriptionParams{
 		Customer: customer, Price: "price_1", Quantity: 6, TrialEnd: time.Now().Add(14 * 24 * time.Hour),
 		Metadata: map[string]string{"org": "42"}, IdempotencyKey: "subscription:42",
 	})
 	if err != nil {
 		t.Fatalf("CreateSubscription: %v", err)
 	}
-	if sub.ID == "" || sub.ItemID == "" || sub.PriceID == "" || sub.CurrentPeriodEnd == nil {
+	if sub.ID == "" || sub.ItemID == "" || sub.PriceID == "" || sub.CurrentPeriodEnd.IsZero() {
 		t.Errorf("CreateSubscription decoded %+v", sub)
 	}
 
@@ -51,12 +51,12 @@ func TestEveryRequestIsOneStripeAccepts(t *testing.T) {
 			_, err := c.SetQuantity(ctx, sub, 7, ProrateNextInvoice, "membership:9:joined")
 			return err
 		},
-		"CancelAtPeriodEnd": func() error { _, err := c.CancelAtPeriodEnd(ctx, sub.ID, false); return err },
-		"resume":            func() error { _, err := c.CancelAtPeriodEnd(ctx, sub.ID, true); return err },
+		"CancelAtPeriodEnd": func() error { _, err := c.CancelAtPeriodEnd(ctx, sub.ID); return err },
+		"KeepRenewing":      func() error { _, err := c.KeepRenewing(ctx, sub.ID); return err },
 		"Cancel":            func() error { _, err := c.Cancel(ctx, sub.ID); return err },
-		"PortalURL":         func() error { _, err := c.PortalURL(ctx, customer, "https://app.example/billing", false); return err },
-		"PortalURL card only": func() error {
-			_, err := c.PortalURL(ctx, customer, "https://app.example/billing", true)
+		"PortalURL":         func() error { _, err := c.PortalURL(ctx, customer, "https://app.example/billing"); return err },
+		"CardUpdateURL": func() error {
+			_, err := c.CardUpdateURL(ctx, customer, "https://app.example/billing")
 			return err
 		},
 		"Invoices": func() error { _, _, err := c.Invoices(ctx, sub.ID, "", 10); return err },

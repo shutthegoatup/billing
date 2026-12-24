@@ -1,15 +1,3 @@
-// Package entitlement is how a product says what a tenant's billing allows now, and how it
-// refuses what it does not.
-//
-// A [Standing] is what billing blocks: nothing, changes (the tenant may read but not
-// write), or the plan itself (it grants nothing, and the product falls back to its free
-// plan or locks the tenant out, as it chooses). It comes from a provider, such as
-// billing.Subscription.Standing, or from a [Policy] of stages after an unpaid due date for
-// a tenant invoiced by hand.
-//
-// What each plan includes stays in the product. When the product refuses a request because
-// of the plan, its standing or a limit, it returns a [Denial], which every product writes
-// the same way: 402 Payment Required, as an RFC 9457 problem a client can act on.
 package entitlement
 
 import (
@@ -28,33 +16,44 @@ const (
 	BlockPlan
 )
 
-// Standing is where a tenant's billing stands at a moment.
+// StageActive is the stage of a standing that blocks nothing because nothing is owed.
+const StageActive = "active"
+
+// Access is what a request does with a tenant's data.
+type Access uint8
+
+const (
+	// Read leaves everything as it was.
+	Read Access = iota
+	// Write changes something.
+	Write
+)
+
+// Standing is where a tenant's billing stands at a moment. Its zero value blocks nothing.
 type Standing struct {
 	// Stage names it, such as "active", "grace" or "read_only". A client may show it.
 	Stage string
 	Block Block
-	// Next is when the next stage starts, if one is due without anything being paid.
-	Next *time.Time
+	// Next is when the next stage starts, if one is due without anything being paid, and
+	// zero otherwise. It is when to schedule what should happen as that stage begins.
+	Next time.Time
 }
-
-// Active is a standing that blocks nothing.
-var Active = Standing{Stage: "active"}
 
 // Blocks reports whether b is blocked.
 func (s Standing) Blocks(b Block) bool { return s.Block&b != 0 }
 
-// Allows reports whether a request is allowed: one that changes something needs
-// changes unblocked, and any needs the plan unblocked.
-func (s Standing) Allows(writes bool) bool {
+// Allows reports whether a request is allowed: a write needs changes unblocked, and any
+// request needs the plan unblocked.
+func (s Standing) Allows(a Access) bool {
 	if s.Blocks(BlockPlan) {
 		return false
 	}
-	return !writes || !s.Blocks(BlockChanges)
+	return a == Read || !s.Blocks(BlockChanges)
 }
 
 // Check is [Standing.Allows] as an error: nil, or a [Denial] for the stage.
-func (s Standing) Check(writes bool) error {
-	if s.Allows(writes) {
+func (s Standing) Check(a Access) error {
+	if s.Allows(a) {
 		return nil
 	}
 	return &Denial{Reason: ReasonStanding, Stage: s.Stage}
@@ -68,7 +67,8 @@ type Stage struct {
 }
 
 // Policy is what happens to a tenant that has not paid by its due date, one stage after
-// another. Before the first stage the tenant is [Active].
+// another. Before the first stage the tenant's stage is [StageActive]. Of two stages with
+// the same After, the later in the policy applies.
 //
 //	entitlement.Policy{
 //		{Name: "grace", After: 0},
@@ -77,17 +77,17 @@ type Stage struct {
 //	}
 type Policy []Stage
 
-// At is the standing of a tenant whose payment fell due at due, at now. A zero due means
-// nothing is owed.
+// At returns the standing, at now, of a tenant whose payment fell due at due. A zero due
+// means nothing is owed.
 func (p Policy) At(due, now time.Time) Standing {
+	st := Standing{Stage: StageActive}
 	if due.IsZero() {
-		return Active
+		return st
 	}
-	st := Active
 	for _, stage := range p.ordered() {
 		start := due.Add(stage.After)
 		if now.Before(start) {
-			st.Next = &start
+			st.Next = start
 			return st
 		}
 		st = Standing{Stage: stage.Name, Block: stage.Block}

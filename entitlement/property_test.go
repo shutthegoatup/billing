@@ -36,14 +36,14 @@ func TestPolicyAtProperties(t *testing.T) {
 			if prev.Block&^st.Block != 0 {
 				t.Fatalf("%v: at %s %+v unblocked %+v", ordered, now, st, prev)
 			}
-			if st.Next != nil {
+			if !st.Next.IsZero() {
 				if !st.Next.After(now) {
 					t.Fatalf("%v: at %s Next %s is not ahead", ordered, now, st.Next)
 				}
 				if before := ordered.At(due, st.Next.Add(-time.Nanosecond)); before.Stage != st.Stage {
 					t.Fatalf("%v: the stage changed before Next", ordered)
 				}
-				if after := ordered.At(due, *st.Next); after.Stage == st.Stage && after.Block == st.Block {
+				if after := ordered.At(due, st.Next); after.Stage == st.Stage && after.Block == st.Block {
 					t.Fatalf("%v: nothing changed at Next %s", ordered, st.Next)
 				}
 			}
@@ -65,9 +65,9 @@ func FuzzPolicyAt(f *testing.F) {
 		if st.Stage == "" {
 			t.Fatal("no stage")
 		}
-		if st.Next != nil && !st.Next.After(due.Add(time.Duration(now)*time.Hour)) {
+		if !st.Next.IsZero() && !st.Next.After(due.Add(time.Duration(now)*time.Hour)) {
 			t.Fatal("Next is not ahead")
 		}
-		_ = st.Check(true)
+		_ = st.Check(Write)
 	})
 }

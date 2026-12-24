@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/shutthegoatup/billing"
+	"github.com/shutthegoatup/billing/entitlement"
 )
 
 // stripeAPI stands in for api.stripe.com in the examples.
@@ -27,7 +28,7 @@ func ExampleClient_CreateSubscription() {
 	defer stripe.Close()
 	c := &billing.Client{APIKey: "sk_test_…", BaseURL: stripe.URL}
 
-	sub, err := c.CreateSubscription(context.Background(), billing.NewSubscription{
+	sub, err := c.CreateSubscription(context.Background(), billing.SubscriptionParams{
 		Customer:       "cus_1",
 		Price:          "price_seat",
 		Quantity:       6,
@@ -81,7 +82,7 @@ func ExampleWebhook_Parse() {
 		return
 	}
 	st := sub.Standing()
-	fmt.Println(e.Type, sub.ID, st.Stage, st.Allows(true))
+	fmt.Println(e.Type, sub.ID, st.Stage, st.Allows(entitlement.Write))
 	// Output: customer.subscription.updated sub_1 past_due true
 }
 

@@ -2,7 +2,6 @@ package entitlement
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 )
@@ -23,7 +22,8 @@ const (
 )
 
 // Denial is a request refused because of what the tenant pays for, not who is asking: an
-// upgrade or a payment would allow it, where a 403 would need someone else to act.
+// upgrade or a payment would allow it, where a 403 would need someone else to act. It is
+// used as a *Denial, which is the error; find one in a chain with errors.AsType.
 type Denial struct {
 	Reason Reason `json:"reason"`
 	// Feature names the feature, or the limit, that refused it.
@@ -51,6 +51,7 @@ func Limit(name string, limit, used int64) *Denial {
 	return &Denial{Reason: ReasonLimit, Feature: name, Limit: &limit, Used: &used}
 }
 
+// Error is the denial's Detail, or a sentence made from its other fields.
 func (d *Denial) Error() string {
 	if d.Detail != "" {
 		return d.Detail
@@ -67,21 +68,17 @@ func (d *Denial) Error() string {
 		}
 		return fmt.Sprintf("your plan's %s limit is reached", d.Feature)
 	case ReasonStanding:
+		if d.Stage == "" {
+			return "your account's billing does not allow this until it is paid"
+		}
 		return fmt.Sprintf("your account is %s until it is paid", d.Stage)
 	default:
 		return "not included in your plan"
 	}
 }
 
-// As returns the [Denial] in err's chain, if there is one.
-func As(err error) (*Denial, bool) {
-	var d *Denial
-	ok := errors.As(err, &d)
-	return d, ok
-}
-
-// MarshalJSON is the RFC 9457 problem, with the denial's fields as extension members.
-func (d *Denial) MarshalJSON() ([]byte, error) {
+// MarshalJSON returns the RFC 9457 problem, with the denial's fields as extension members.
+func (d Denial) MarshalJSON() ([]byte, error) {
 	type fields Denial
 	return json.Marshal(struct {
 		Type   string `json:"type"`
@@ -89,7 +86,7 @@ func (d *Denial) MarshalJSON() ([]byte, error) {
 		Status int    `json:"status"`
 		Detail string `json:"detail"`
 		*fields
-	}{ProblemType, "Not entitled", http.StatusPaymentRequired, d.Error(), (*fields)(d)})
+	}{ProblemType, "Not entitled", http.StatusPaymentRequired, d.Error(), (*fields)(&d)})
 }
 
 // ServeHTTP writes the denial as an application/problem+json response.

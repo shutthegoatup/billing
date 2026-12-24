@@ -207,7 +207,7 @@ func (h *host) receive(t *testing.T, d delivery) {
 }
 
 func (h *host) createProject(subscription string) error {
-	return h.latest[subscription].Standing().Check(true)
+	return h.latest[subscription].Standing().Check(entitlement.Write)
 }
 
 func TestASeatSubscriptionsLife(t *testing.T) {
@@ -216,16 +216,16 @@ func TestASeatSubscriptionsLife(t *testing.T) {
 	stripe, c := newFakeStripe(t, start)
 	h := newHost(stripe, c)
 
-	customer, err := c.CreateCustomer(ctx, billing.NewCustomer{Name: "Studio", IdempotencyKey: "org:42"})
+	customer, err := c.CreateCustomer(ctx, billing.CustomerParams{Name: "Studio", IdempotencyKey: "org:42"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := c.CreateCustomer(ctx, billing.NewCustomer{Name: "Studio", IdempotencyKey: "org:42"})
+	again, err := c.CreateCustomer(ctx, billing.CustomerParams{Name: "Studio", IdempotencyKey: "org:42"})
 	if err != nil || again != customer {
 		t.Fatalf("a retried CreateCustomer made %q beside %q", again, customer)
 	}
 
-	sub, err := c.CreateSubscription(ctx, billing.NewSubscription{
+	sub, err := c.CreateSubscription(ctx, billing.SubscriptionParams{
 		Customer: customer, Price: "price_seat", Quantity: 5, TrialEnd: start.Add(14 * 24 * time.Hour),
 		Metadata: map[string]string{"org": "42"}, IdempotencyKey: "subscription:42",
 	})
@@ -255,7 +255,7 @@ func TestASeatSubscriptionsLife(t *testing.T) {
 			t.Fatalf("%s: creating a project allowed = %v (%v)", step.name, allowed, err)
 		}
 		if err != nil {
-			d, ok := entitlement.As(err)
+			d, ok := errors.AsType[*entitlement.Denial](err)
 			if !ok || d.Reason != entitlement.ReasonStanding || d.Stage != step.status {
 				t.Fatalf("%s: denial %+v", step.name, d)
 			}
@@ -278,7 +278,7 @@ func TestASeatSubscriptionsLife(t *testing.T) {
 		t.Fatalf("after join, leave, join: quantity %d, want 6", got.Quantity)
 	}
 
-	if _, err := c.CancelAtPeriodEnd(ctx, sub.ID, false); err != nil {
+	if _, err := c.CancelAtPeriodEnd(ctx, sub.ID); err != nil {
 		t.Fatal(err)
 	}
 	stripe.advance(30 * 24 * time.Hour)
@@ -292,7 +292,7 @@ func TestEventsDeliveredLateDoNotUndoLaterOnes(t *testing.T) {
 	ctx := context.Background()
 	stripe, c := newFakeStripe(t, time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
 	h := newHost(stripe, c)
-	sub, err := c.CreateSubscription(ctx, billing.NewSubscription{Customer: "cus_1", Price: "price_1", Quantity: 1})
+	sub, err := c.CreateSubscription(ctx, billing.SubscriptionParams{Customer: "cus_1", Price: "price_1", Quantity: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestEventsInOneSecondEndAtTheCurrentState(t *testing.T) {
 	ctx := context.Background()
 	stripe, c := newFakeStripe(t, time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
 	h := newHost(stripe, c)
-	sub, err := c.CreateSubscription(ctx, billing.NewSubscription{Customer: "cus_1", Price: "price_1", Quantity: 1})
+	sub, err := c.CreateSubscription(ctx, billing.SubscriptionParams{Customer: "cus_1", Price: "price_1", Quantity: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +336,7 @@ func TestEventsInOneSecondEndAtTheCurrentState(t *testing.T) {
 // whole seconds, so it cannot order two events in one.
 func TestTheNewestSnapshotCannotOrderASecond(t *testing.T) {
 	stripe, c := newFakeStripe(t, time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
-	sub, err := c.CreateSubscription(context.Background(), billing.NewSubscription{Customer: "cus_1", Price: "price_1", Quantity: 1})
+	sub, err := c.CreateSubscription(context.Background(), billing.SubscriptionParams{Customer: "cus_1", Price: "price_1", Quantity: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,7 +381,7 @@ func TestRefreshNeedsASubscriptionEvent(t *testing.T) {
 func TestAReplayedEventIsRefused(t *testing.T) {
 	stripe, c := newFakeStripe(t, time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
 	h := newHost(stripe, c)
-	sub, err := c.CreateSubscription(context.Background(), billing.NewSubscription{Customer: "cus_1", Price: "price_1", Quantity: 1})
+	sub, err := c.CreateSubscription(context.Background(), billing.SubscriptionParams{Customer: "cus_1", Price: "price_1", Quantity: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +412,7 @@ func TestAStudioInvoicedByHandLapses(t *testing.T) {
 	}
 	for _, step := range steps {
 		st := policy.At(due, due.Add(step.at))
-		readErr, writeErr := st.Check(false), st.Check(true)
+		readErr, writeErr := st.Check(entitlement.Read), st.Check(entitlement.Write)
 		if (readErr == nil) != step.reads || (writeErr == nil) != step.writes {
 			t.Errorf("at %s: %s reads %v writes %v", step.at, st.Stage, readErr, writeErr)
 		}
