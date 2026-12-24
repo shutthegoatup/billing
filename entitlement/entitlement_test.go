@@ -108,3 +108,15 @@ func TestDetail(t *testing.T) {
 		}
 	}
 }
+
+func TestDetailWithoutTheNumbers(t *testing.T) {
+	cases := map[string]*Denial{
+		"your plan's seats limit is reached": {Reason: ReasonLimit, Feature: "seats"},
+		"not included in your plan":          {},
+	}
+	for want, d := range cases {
+		if got := d.Error(); got != want {
+			t.Errorf("Error = %q, want %q", got, want)
+		}
+	}
+}

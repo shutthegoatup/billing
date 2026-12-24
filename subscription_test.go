@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -73,16 +75,16 @@ func TestDecodeRefusesASubscriptionWithManyItems(t *testing.T) {
 }
 
 type request struct {
-	method, path string
-	header       http.Header
-	form         url.Values
+	method, path, rawPath string
+	header                http.Header
+	form                  url.Values
 }
 
 func stripeServer(t *testing.T, status int, reply string) (*Client, *request) {
 	t.Helper()
 	got := &request{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got.method, got.path, got.header = r.Method, r.URL.Path, r.Header.Clone()
+		got.method, got.path, got.rawPath, got.header = r.Method, r.URL.Path, r.URL.EscapedPath(), r.Header.Clone()
 		body, _ := io.ReadAll(r.Body)
 		got.form, _ = url.ParseQuery(string(body))
 		if r.Method == http.MethodGet || r.Method == http.MethodDelete {
@@ -174,13 +176,13 @@ func TestStripeErrors(t *testing.T) {
 	if !errors.As(err, &e) {
 		t.Fatalf("err = %v, want *Error", err)
 	}
-	if e.Code != "resource_missing" || e.RequestID != "req_1" || e.Temporary() || !IsNotFound(err) {
+	if e.Code != "resource_missing" || e.RequestID != "req_1" || e.Retryable() || !IsNotFound(err) {
 		t.Errorf("error %+v", e)
 	}
 
 	c, _ = stripeServer(t, 503, `not json`)
 	_, err = c.GetSubscription(context.Background(), "sub_1")
-	if !errors.As(err, &e) || !e.Temporary() {
+	if !errors.As(err, &e) || !e.Retryable() {
 		t.Errorf("a 503 is not temporary: %v", err)
 	}
 }
@@ -209,5 +211,115 @@ func TestPortalCardOnly(t *testing.T) {
 	if u == "" || got.form.Get("flow_data[type]") != "payment_method_update" ||
 		got.form.Get("flow_data[after_completion][redirect][return_url]") != "https://app/billing" {
 		t.Errorf("sent %v", got.form)
+	}
+}
+
+// testdata/subscription.json is stripe-mock's subscription, generated from Stripe's OpenAPI
+// spec, with every field the current API sends.
+func TestDecodeAWholeSubscription(t *testing.T) {
+	body, err := os.ReadFile("testdata/subscription.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw stripeSubscription
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatal(err)
+	}
+	s, err := raw.decode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.ID == "" || s.Customer == "" || s.ItemID == "" || s.PriceID == "" || s.Status == "" ||
+		s.CurrentPeriodEnd == nil || s.Created.IsZero() {
+		t.Errorf("decoded %+v", s)
+	}
+}
+
+func FuzzDecode(f *testing.F) {
+	body, err := os.ReadFile("testdata/subscription.json")
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(body)
+	f.Add([]byte(oneItem))
+	f.Fuzz(func(t *testing.T, body []byte) {
+		var raw stripeSubscription
+		if json.Unmarshal(body, &raw) != nil {
+			return
+		}
+		s, err := raw.decode()
+		if err != nil {
+			return
+		}
+		if s.ItemID != raw.Items.Data[0].ID {
+			t.Errorf("item %q, decoded %q", raw.Items.Data[0].ID, s.ItemID)
+		}
+		_ = s.Standing()
+	})
+}
+
+func TestCreateCustomer(t *testing.T) {
+	c, got := stripeServer(t, 200, `{"id":"cus_1"}`)
+	id, err := c.CreateCustomer(context.Background(), NewCustomer{
+		Name: "Studio", Email: "owner@example.com", Metadata: map[string]string{"org": "42"}, IdempotencyKey: "org:42",
+	})
+	if err != nil || id != "cus_1" {
+		t.Fatalf("CreateCustomer = %q, %v", id, err)
+	}
+	if got.path != "/v1/customers" || got.form.Get("name") != "Studio" || got.form.Get("email") != "owner@example.com" ||
+		got.form.Get("metadata[org]") != "42" || got.header.Get("Idempotency-Key") != "org:42" {
+		t.Errorf("sent %s %v %v", got.path, got.form, got.header)
+	}
+
+	c, got = stripeServer(t, 200, `{"id":"cus_2"}`)
+	if _, err := c.CreateCustomer(context.Background(), NewCustomer{Name: "No email"}); err != nil {
+		t.Fatal(err)
+	}
+	if got.form.Has("email") || got.header.Get("Idempotency-Key") != "" {
+		t.Errorf("sent %v %v", got.form, got.header)
+	}
+
+	c, _ = stripeServer(t, 400, `{"error":{"message":"bad"}}`)
+	if _, err := c.CreateCustomer(context.Background(), NewCustomer{Name: "x"}); err == nil {
+		t.Error("no error")
+	}
+}
+
+func TestCancelNow(t *testing.T) {
+	c, got := stripeServer(t, 200, strings.Replace(oneItem, `"active"`, `"canceled"`, 1))
+	s, err := c.Cancel(context.Background(), "sub_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.method != http.MethodDelete || got.path != "/v1/subscriptions/sub_1" || s.Status != StatusCanceled ||
+		s.Standing().Allows(false) {
+		t.Errorf("sent %s %s, got %+v", got.method, got.path, s)
+	}
+}
+
+func TestPortalWithEverything(t *testing.T) {
+	c, got := stripeServer(t, 200, `{"url":"https://billing.stripe.com/p/session"}`)
+	if _, err := c.PortalURL(context.Background(), "cus_1", "https://app/billing", false); err != nil {
+		t.Fatal(err)
+	}
+	if got.form.Has("flow_data[type]") || got.form.Get("return_url") != "https://app/billing" {
+		t.Errorf("sent %v", got.form)
+	}
+	c, _ = stripeServer(t, 500, ``)
+	if _, err := c.PortalURL(context.Background(), "cus_1", "https://app/billing", false); err == nil {
+		t.Error("no error")
+	}
+}
+
+func TestErrorMessages(t *testing.T) {
+	cases := map[string]*Error{
+		"stripe: 402 card_declined: Your card was declined.": {HTTPStatus: 402, Code: "card_declined", Message: "Your card was declined."},
+		"stripe: 400: bad request":                           {HTTPStatus: 400, Message: "bad request"},
+		"stripe: 404 resource_missing: Not Found":            {HTTPStatus: 404, Code: "resource_missing"},
+	}
+	for want, e := range cases {
+		if got := e.Error(); got != want {
+			t.Errorf("Error() = %q, want %q", got, want)
+		}
 	}
 }

@@ -16,9 +16,18 @@ go mod tidy -diff
 go test -race -shuffle=on ./...
 ```
 
+and the contract tests, which send every request to
+[stripe-mock](https://github.com/stripe/stripe-mock), Stripe's own mock built from its
+OpenAPI spec, and fail on any parameter the spec does not allow:
+
+```sh
+docker run --rm -p 127.0.0.1:12111:12111 stripe/stripe-mock:v0.208.0
+STRIPE_MOCK_URL=http://127.0.0.1:12111 go test -run 'TestEveryRequest|TestAnUnknownProration' .
+```
+
 - Add a test that fails without your change.
 - For a Stripe request or response, link the page of Stripe's API reference that documents
-  it, at the version in `APIVersion`.
+  it, at the version in `APIVersion`, and send it in `TestEveryRequestIsOneStripeAccepts`.
 - The package depends on the standard library alone. A dependency has to earn its place.
 - Title the pull request as a [Conventional Commits](https://www.conventionalcommits.org/)
   header, such as `fix: …`, written for a user. Mark a breaking change with `!`, as in

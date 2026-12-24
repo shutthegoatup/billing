@@ -83,9 +83,8 @@ func (p Policy) At(due, now time.Time) Standing {
 	if due.IsZero() {
 		return Active
 	}
-	stages := slices.SortedStableFunc(slices.Values(p), func(a, b Stage) int { return cmp.Compare(a.After, b.After) })
 	st := Active
-	for _, stage := range stages {
+	for _, stage := range p.ordered() {
 		start := due.Add(stage.After)
 		if now.Before(start) {
 			st.Next = &start
@@ -94,4 +93,8 @@ func (p Policy) At(due, now time.Time) Standing {
 		st = Standing{Stage: stage.Name, Block: stage.Block}
 	}
 	return st
+}
+
+func (p Policy) ordered() Policy {
+	return slices.SortedStableFunc(slices.Values(p), func(a, b Stage) int { return cmp.Compare(a.After, b.After) })
 }

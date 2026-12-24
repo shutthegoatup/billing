@@ -1,0 +1,74 @@
+package billing
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+)
+
+// stripeMock is a client of stripe-mock (github.com/stripe/stripe-mock), which serves
+// Stripe's OpenAPI spec and refuses a request the spec does not allow. It skips the test
+// unless STRIPE_MOCK_URL names one.
+func stripeMock(t *testing.T) *Client {
+	t.Helper()
+	base := os.Getenv("STRIPE_MOCK_URL")
+	if base == "" {
+		t.Skip("STRIPE_MOCK_URL is not set")
+	}
+	return &Client{APIKey: "sk_test_123", BaseURL: base}
+}
+
+func TestEveryRequestIsOneStripeAccepts(t *testing.T) {
+	c := stripeMock(t)
+	ctx := context.Background()
+
+	customer, err := c.CreateCustomer(ctx, NewCustomer{
+		Name: "Studio", Email: "owner@example.com", Metadata: map[string]string{"org": "42"}, IdempotencyKey: "org:42",
+	})
+	if err != nil || customer == "" {
+		t.Fatalf("CreateCustomer: %q %v", customer, err)
+	}
+
+	sub, err := c.CreateSubscription(ctx, NewSubscription{
+		Customer: customer, Price: "price_1", Quantity: 6, TrialEnd: time.Now().Add(14 * 24 * time.Hour),
+		Metadata: map[string]string{"org": "42"}, IdempotencyKey: "subscription:42",
+	})
+	if err != nil {
+		t.Fatalf("CreateSubscription: %v", err)
+	}
+	if sub.ID == "" || sub.ItemID == "" || sub.PriceID == "" || sub.CurrentPeriodEnd == nil {
+		t.Errorf("CreateSubscription decoded %+v", sub)
+	}
+
+	steps := map[string]func() error{
+		"GetSubscription": func() error { _, err := c.GetSubscription(ctx, sub.ID); return err },
+		"SetQuantity": func() error {
+			_, err := c.SetQuantity(ctx, sub, 7, ProrateNextInvoice, "membership:9:joined")
+			return err
+		},
+		"CancelAtPeriodEnd": func() error { _, err := c.CancelAtPeriodEnd(ctx, sub.ID, false); return err },
+		"resume":            func() error { _, err := c.CancelAtPeriodEnd(ctx, sub.ID, true); return err },
+		"Cancel":            func() error { _, err := c.Cancel(ctx, sub.ID); return err },
+		"PortalURL":         func() error { _, err := c.PortalURL(ctx, customer, "https://app.example/billing", false); return err },
+		"PortalURL card only": func() error {
+			_, err := c.PortalURL(ctx, customer, "https://app.example/billing", true)
+			return err
+		},
+		"Invoices": func() error { _, _, err := c.Invoices(ctx, sub.ID, "", 10); return err },
+	}
+	for name, step := range steps {
+		t.Run(name, func(t *testing.T) {
+			if err := step(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+func TestAnUnknownProrationIsRefused(t *testing.T) {
+	c := stripeMock(t)
+	if _, err := c.SetQuantity(context.Background(), Subscription{ID: "sub_1", ItemID: "si_1"}, 1, "not_a_proration", ""); err == nil {
+		t.Error("stripe-mock accepted a proration_behavior Stripe does not have")
+	}
+}

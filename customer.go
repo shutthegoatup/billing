@@ -2,6 +2,7 @@ package billing
 
 import (
 	"context"
+	"iter"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -111,4 +112,28 @@ func (c *Client) Invoices(ctx context.Context, subscription, after string, limit
 		})
 	}
 	return out, page.HasMore, nil
+}
+
+// AllInvoices is every invoice of a subscription, newest first, fetched a page at a time
+// as the loop asks for them. An error ends it.
+func (c *Client) AllInvoices(ctx context.Context, subscription string) iter.Seq2[Invoice, error] {
+	return func(yield func(Invoice, error) bool) {
+		after := ""
+		for {
+			page, more, err := c.Invoices(ctx, subscription, after, maxPage)
+			if err != nil {
+				yield(Invoice{}, err)
+				return
+			}
+			for _, inv := range page {
+				if !yield(inv, nil) {
+					return
+				}
+			}
+			if !more || len(page) == 0 {
+				return
+			}
+			after = page[len(page)-1].ID
+		}
+	}
 }

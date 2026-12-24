@@ -4,5 +4,8 @@ A Stripe Billing client for Go. README.md and CONTRIBUTING.md say how to build a
 
 ## Shared resources
 
-None. The tests use `httptest` and never reach Stripe or a database, so `go test ./...` is
-safe beside other sessions.
+- `go test ./...` uses `httptest` and never reaches Stripe or a database: safe beside other
+  sessions.
+- The contract tests need stripe-mock on 127.0.0.1:12111. It keeps no state, so one
+  container serves every session: if `billing-stripe-mock` is already running, use it rather
+  than starting another on the same port.

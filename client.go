@@ -55,9 +55,9 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("stripe: %d: %s", e.HTTPStatus, msg)
 }
 
-// Temporary reports whether the same request may succeed if sent again: a conflict, a
-// rate limit or a fault on Stripe's side.
-func (e *Error) Temporary() bool {
+// Retryable reports whether the same request, with the same idempotency key, may succeed
+// if sent again: a conflict, a rate limit or a fault on Stripe's side.
+func (e *Error) Retryable() bool {
 	return e.HTTPStatus == http.StatusConflict || e.HTTPStatus == http.StatusTooManyRequests ||
 		e.HTTPStatus >= 500
 }
