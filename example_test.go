@@ -126,3 +126,20 @@ func ExampleClient_Refresh() {
 	fmt.Println(sub.ID, sub.Status)
 	// Output: sub_1 active
 }
+
+// A webhook handler that queues its work verifies the event first, while its signature is
+// fresh, and queues only the subscription's id.
+func ExampleEvent_SubscriptionID() {
+	e := billing.Event{ID: "evt_1", Type: "customer.subscription.updated",
+		Object: []byte(`{"id":"sub_1","status":"past_due"}`)}
+
+	id, err := e.SubscriptionID()
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	// For example, with drover:
+	//	c.Send(ctx, "stripe", RefreshSubscription{ID: id}, drover.UniqueWhileQueued("stripe-sub:"+id))
+	fmt.Println(id)
+	// Output: sub_1
+}

@@ -83,6 +83,12 @@ statuses](https://docs.stripe.com/billing/subscriptions/overview)):
 
 The host does not check moves: whatever Stripe says it is, it is.
 
+The package receives nothing itself: `Parse` takes the body and the header, however they
+arrived. A host that does the work in a job queue calls `Parse` in its handler, before
+queueing, because a signature goes stale after five minutes and Stripe should get a 400
+for a bad one. It queues `e.SubscriptionID()`, deduplicated while queued, and the job
+calls `GetSubscription`: five events about one subscription make one fetch.
+
 ## Entitlement
 
 Each product keeps what its plans include. What it shares is how billing's state reaches

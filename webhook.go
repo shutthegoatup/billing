@@ -36,7 +36,8 @@ type Webhook struct {
 	Secrets []string
 	// Tolerance defaults to [DefaultTolerance].
 	Tolerance time.Duration
-	// Now defaults to time.Now. Set it to replay a stored event, or in a test.
+	// Now defaults to time.Now, and is for tests. Verify an event as it arrives, before
+	// queueing any work for it: a signature goes stale after Tolerance.
 	Now func() time.Time
 }
 
@@ -145,14 +146,26 @@ func (e Event) Subscription() (Subscription, error) {
 // that stores what Refresh returns, for every event, needs no ordering: a late or repeated
 // event fetches the same current state, and a missed one is made good by the next.
 func (c *Client) Refresh(ctx context.Context, e Event) (Subscription, error) {
+	id, err := e.SubscriptionID()
+	if err != nil {
+		return Subscription{}, err
+	}
+	return c.GetSubscription(ctx, id)
+}
+
+// SubscriptionID returns the id of the subscription the event is about, without asking
+// Stripe. A host that queues the work for an event can queue this id, deduplicated, and
+// [Client.GetSubscription] it when the job runs: many events about one subscription then
+// make one fetch of its current state.
+func (e Event) SubscriptionID() (string, error) {
 	if !e.IsSubscription() {
-		return Subscription{}, fmt.Errorf("%w: %s", ErrNotSubscription, e.Type)
+		return "", fmt.Errorf("%w: %s", ErrNotSubscription, e.Type)
 	}
 	var object struct {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(e.Object, &object); err != nil || object.ID == "" {
-		return Subscription{}, fmt.Errorf("stripe webhook: %s names no subscription", e.ID)
+		return "", fmt.Errorf("stripe webhook: %s names no subscription", e.ID)
 	}
-	return c.GetSubscription(ctx, object.ID)
+	return object.ID, nil
 }

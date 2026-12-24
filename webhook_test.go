@@ -135,3 +135,22 @@ func TestParseASignedBodyThatIsNotAnEvent(t *testing.T) {
 		}
 	}
 }
+
+func TestSubscriptionID(t *testing.T) {
+	cases := map[string]struct {
+		e    Event
+		want string
+		err  error
+	}{
+		"a subscription event": {Event{Type: "customer.subscription.deleted", Object: []byte(`{"id":"sub_1","status":"canceled"}`)}, "sub_1", nil},
+		"another type":         {Event{Type: "invoice.paid", Object: []byte(`{"id":"in_1"}`)}, "", ErrNotSubscription},
+		"no id":                {Event{Type: "customer.subscription.updated", Object: []byte(`{}`)}, "", nil},
+		"not an object":        {Event{Type: "customer.subscription.updated", Object: []byte(`"sub_1"`)}, "", nil},
+	}
+	for name, tc := range cases {
+		id, err := tc.e.SubscriptionID()
+		if id != tc.want || (tc.want == "") != (err != nil) || (tc.err != nil && !errors.Is(err, tc.err)) {
+			t.Errorf("%s: SubscriptionID = %q, %v", name, id, err)
+		}
+	}
+}
