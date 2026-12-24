@@ -312,8 +312,11 @@ func FuzzDecode(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if s.ItemID != raw.Items.Data[0].ID {
-			t.Errorf("item %q, decoded %q", raw.Items.Data[0].ID, s.ItemID)
+		if s.ID != raw.ID || s.Status != raw.Status {
+			t.Errorf("decode(%s) = %+v, lost its id or status", body, s)
+		}
+		if one := len(raw.Items.Data) == 1; one && s.ItemID != raw.Items.Data[0].ID || !one && s.ItemID != "" {
+			t.Errorf("decode(%s) item %q, from %d items", body, s.ItemID, len(raw.Items.Data))
 		}
 		_ = s.Standing()
 	})
