@@ -6,6 +6,9 @@
 // [github.com/shutthegoatup/billing/stripe.Subscription.Standing], or from a [Policy] of stages
 // after an unpaid due date for a tenant invoiced by hand.
 //
+// A [Waiver] lifts some of those blocks until a time, such as a grant from the CRM that
+// keeps a tenant out of a lock while its renewal is agreed: [Standing.Waive] applies it.
+//
 // [Standing.Check] treats a blocked plan as a locked account and refuses even reads. A
 // product with a free plan to fall back to asks [Standing.Blocks] for [BlockPlan] first,
 // and checks what the free plan allows instead.

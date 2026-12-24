@@ -169,3 +169,60 @@ func TestAnUnsetAccessIsAWrite(t *testing.T) {
 		t.Error("a read-only standing allows an Access left unset")
 	}
 }
+
+func TestAWaiverLiftsWhatItNamesUntilItEnds(t *testing.T) {
+	due := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
+	until := due.Add(14 * day)
+	keepWriting := Waiver{Lifts: BlockChanges, Until: until}
+
+	st := invoiced.At(due, due.Add(8*day)).Waive(due.Add(8*day), keepWriting)
+	if st.Stage != "read_only" || !st.Allows(Write) || st.Waived != BlockChanges || st.Block != 0 || !st.Next.Equal(until) {
+		t.Errorf("during the waiver: %+v", st)
+	}
+	if st := invoiced.At(due, until).Waive(until, keepWriting); st.Allows(Write) || st.Waived != 0 {
+		t.Errorf("as the waiver ends: %+v", st)
+	}
+	locked := invoiced.At(due, due.Add(40*day)).Waive(due.Add(40*day), Waiver{Lifts: BlockChanges, Until: due.Add(60 * day)})
+	if locked.Allows(Read) || locked.Block != BlockPlan || locked.Waived != BlockChanges {
+		t.Errorf("a waiver of changes lifted the plan block: %+v", locked)
+	}
+}
+
+func TestAWaiverWithNoEndLiftsNothing(t *testing.T) {
+	st := Standing{Stage: "locked", Block: BlockChanges | BlockPlan}
+	if got := st.Waive(time.Now(), Waiver{Lifts: BlockChanges | BlockPlan}); got != st {
+		t.Errorf("Waive = %+v", got)
+	}
+}
+
+func TestAWaiverThatLiftsNothingLeavesNext(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	st := Standing{Stage: "grace", Next: now.Add(7 * day)}
+	if got := st.Waive(now, Waiver{Lifts: BlockChanges, Until: now.Add(day)}); got != st {
+		t.Errorf("Waive = %+v", got)
+	}
+}
+
+func TestNextIsTheSoonerOfTheStageAndTheWaiver(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	st := Standing{Stage: "read_only", Block: BlockChanges, Next: now.Add(30 * day)}
+	if got := st.Waive(now, Waiver{Lifts: BlockChanges, Until: now.Add(40 * day)}); !got.Next.Equal(now.Add(30 * day)) {
+		t.Errorf("a later waiver moved Next: %+v", got)
+	}
+	if got := st.Waive(now, Waiver{Lifts: BlockChanges, Until: now.Add(5 * day)}); !got.Next.Equal(now.Add(5 * day)) {
+		t.Errorf("a sooner waiver did not move Next: %+v", got)
+	}
+}
+
+func TestWaiversTogether(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	st := Standing{Stage: "locked", Block: BlockChanges | BlockPlan}
+	got := st.Waive(now,
+		Waiver{Lifts: BlockChanges | BlockPlan, Until: now.Add(-day)},
+		Waiver{Lifts: BlockPlan, Until: now.Add(10 * day)},
+		Waiver{Lifts: BlockChanges, Until: now.Add(3 * day)},
+	)
+	if got.Block != 0 || got.Waived != BlockChanges|BlockPlan || !got.Next.Equal(now.Add(3*day)) || got.Check(Write) != nil {
+		t.Errorf("Waive = %+v", got)
+	}
+}
