@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"time"
 
-	"github.com/shutthegoatup/billing/entitlement"
 	"github.com/shutthegoatup/billing/stripe"
 )
 
@@ -81,8 +80,7 @@ func ExampleWebhook_Parse() {
 		fmt.Println(err)
 		return
 	}
-	st := sub.Standing()
-	fmt.Println(e.Type, sub.ID, st.Stage, st.Allows(entitlement.Write))
+	fmt.Println(e.Type, sub.ID, sub.Status, sub.Live())
 	// Output: customer.subscription.updated sub_1 past_due true
 }
 

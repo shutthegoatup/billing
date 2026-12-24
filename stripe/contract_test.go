@@ -66,6 +66,16 @@ func TestEveryRequestIsOneStripeAccepts(t *testing.T) {
 			_, _, err := c.Invoices(ctx, InvoiceParams{SubscriptionID: sub.ID, Limit: 10})
 			return err
 		},
+		"Invoices of a customer, by status": func() error {
+			_, _, err := c.Invoices(ctx, InvoiceParams{CustomerID: customer, Status: InvoiceOpen})
+			return err
+		},
+		"UnpaidSince": func() error { _, err := c.UnpaidSince(ctx, customer); return err },
+		"GetCustomer": func() error { _, err := c.GetCustomer(ctx, customer); return err },
+		"MarkPaidOutOfBand": func() error {
+			_, err := c.MarkPaidOutOfBand(ctx, PaidOutOfBandParams{InvoiceID: "in_1", IdempotencyKey: "cash:1"})
+			return err
+		},
 	}
 	for name, step := range steps {
 		t.Run(name, func(t *testing.T) {

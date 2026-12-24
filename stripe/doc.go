@@ -31,9 +31,19 @@
 //		store(sub.Metadata["org"], sub)
 //	}
 //
-// and a request is checked against what was stored:
+// Getting paid and access are separate. Stripe collects, and its subscription status says
+// how collecting is going. What a tenant may do while behind on paying is the host's terms
+// for it: an [entitlement.Policy] measured from when its oldest unpaid invoice was due,
+// which [Client.UnpaidSince] reads and the host stores on every invoice event. A request is
+// then checked against what was stored:
 //
-//	err := stored.Standing().Check(entitlement.Write) // nil, or an *entitlement.Denial
+//	if !sub.Live() {
+//		return entitlement.Standing{Stage: string(sub.Status), Block: entitlement.BlockPlan}.Check(access)
+//	}
+//	return org.Terms.At(org.UnpaidSince, now).Waive(now, org.Waivers...).Check(access)
+//
+// A tenant that pays outside Stripe, in cash or by bank transfer, is recorded with
+// [Client.MarkPaidOutOfBand].
 //
 // Prices are configured in Stripe. A price that is free for the first few units and paid
 // after, such as five free seats, is a graduated tiered price, and the host sends the
