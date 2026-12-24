@@ -34,3 +34,8 @@ STRIPE_MOCK_URL=http://127.0.0.1:12111 go test -run 'TestEveryRequest|TestAnUnkn
   `feat!: …`, and start a paragraph of the description with `BREAKING CHANGE:` saying what
   users must change. CI fails a change to the exported API that is not marked. Until v1 a
   breaking change is allowed in a minor version.
+- Pull requests are merged with a merge commit, and each merge to main that changes a Go
+  file or go.mod is released by CI: `feat` is a minor version, a breaking change is a minor
+  version until v1, and anything else is a patch. The `BREAKING CHANGE:` paragraph goes
+  into the release notes as it stands, so write it to be read on its own. Push a tag by
+  hand only for a prerelease, such as `v0.3.0-rc.1`.
