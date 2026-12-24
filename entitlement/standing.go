@@ -38,6 +38,8 @@ type Standing struct {
 	// Next is when the next stage starts, if one is due without anything being paid, and
 	// zero otherwise. It is when to schedule what should happen as that stage begins.
 	Next time.Time
+	// Waived is what a [Waiver] lifted: blocks the stage has that do not apply now.
+	Waived Block
 }
 
 // Blocks reports whether any of b is blocked.
@@ -58,6 +60,33 @@ func (s Standing) Check(a Access) error {
 		return nil
 	}
 	return &Denial{Reason: ReasonStanding, Stage: s.Stage}
+}
+
+// Waiver lifts some of a standing's blocks until a time, such as keeping a tenant out of a
+// lock while its renewal is agreed. It always ends, since one that did not would be
+// access given away and forgotten: a waiver with a zero Until lifts nothing. The host
+// stores who granted it and why.
+type Waiver struct {
+	Lifts Block
+	Until time.Time
+}
+
+// Waive returns s with what the waivers lift, of those not ended at now, removed from its
+// blocks and recorded in Waived. Next is no later than the end of a waiver that lifted
+// something, so the standing is worked out again by the time a block returns.
+func (s Standing) Waive(now time.Time, waivers ...Waiver) Standing {
+	for _, w := range waivers {
+		lifted := s.Block & w.Lifts
+		if lifted == 0 || !now.Before(w.Until) {
+			continue
+		}
+		s.Block &^= lifted
+		s.Waived |= lifted
+		if s.Next.IsZero() || w.Until.Before(s.Next) {
+			s.Next = w.Until
+		}
+	}
+	return s
 }
 
 // Stage is one step of a [Policy]: from After past the due date, its blocks apply.

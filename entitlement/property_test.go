@@ -71,3 +71,27 @@ func FuzzPolicyAt(f *testing.F) {
 		_ = st.Check(Write)
 	})
 }
+
+// A waiver never adds a block, lifts only what it names, and once it has ended leaves the
+// standing as it was.
+func TestWaiveProperties(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4))
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for range 5000 {
+		st := Standing{Stage: "s", Block: Block(r.IntN(4))}
+		if r.IntN(2) == 0 {
+			st.Next = now.Add(time.Duration(r.IntN(100)+1) * time.Hour)
+		}
+		w := Waiver{Lifts: Block(r.IntN(4)), Until: now.Add(time.Duration(r.IntN(200)-50) * time.Hour)}
+		got := st.Waive(now, w)
+		if got.Block&^st.Block != 0 || st.Block&^got.Block&^w.Lifts != 0 || got.Block|got.Waived != st.Block {
+			t.Fatalf("%+v waived by %+v is %+v", st, w, got)
+		}
+		if !got.Next.IsZero() && !got.Next.After(now) {
+			t.Fatalf("%+v waived by %+v has Next %v, not after now", st, w, got.Next)
+		}
+		if ended := st.Waive(w.Until, w); ended.Block != st.Block {
+			t.Fatalf("%+v at the end of %+v is %+v", st, w, ended)
+		}
+	}
+}
