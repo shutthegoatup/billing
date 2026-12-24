@@ -2,6 +2,7 @@ package billing
 
 import (
 	"context"
+	"iter"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -9,23 +10,25 @@ import (
 	"time"
 )
 
-// NewCustomer is what [Client.CreateCustomer] asks Stripe for.
-type NewCustomer struct {
+// CustomerParams is what [Client.CreateCustomer] asks Stripe for.
+type CustomerParams struct {
 	Name     string
 	Email    string
 	Metadata map[string]string
-	// IdempotencyKey should be the host's tenant id, so a retry cannot create a second
-	// customer.
+	// IdempotencyKey should be the host's tenant id, so a retry within a day returns the
+	// first attempt's answer, not a second customer. See [Client] for what it cannot do.
 	IdempotencyKey string
 }
 
-// CreateCustomer returns the new customer's id.
-func (c *Client) CreateCustomer(ctx context.Context, p NewCustomer) (string, error) {
+// CreateCustomer creates a customer and returns its id.
+func (c *Client) CreateCustomer(ctx context.Context, p CustomerParams) (string, error) {
 	form := url.Values{"name": {p.Name}}
 	if p.Email != "" {
 		form.Set("email", p.Email)
 	}
-	setMetadata(form, p.Metadata)
+	if err := setMetadata(form, p.Metadata); err != nil {
+		return "", err
+	}
 	var out struct {
 		ID string `json:"id"`
 	}
@@ -35,15 +38,25 @@ func (c *Client) CreateCustomer(ctx context.Context, p NewCustomer) (string, err
 	return out.ID, nil
 }
 
-// PortalURL is a customer portal session for the customer, who comes back to returnURL.
-// With cardOnly the portal only takes a new card, which later invoices are charged to.
-func (c *Client) PortalURL(ctx context.Context, customer, returnURL string, cardOnly bool) (string, error) {
-	form := url.Values{"customer": {customer}, "return_url": {returnURL}}
-	if cardOnly {
-		form.Set("flow_data[type]", "payment_method_update")
-		form.Set("flow_data[after_completion][type]", "redirect")
-		form.Set("flow_data[after_completion][redirect][return_url]", returnURL)
-	}
+// PortalURL returns a customer portal session for the customer, who comes back to
+// returnURL.
+func (c *Client) PortalURL(ctx context.Context, customer, returnURL string) (string, error) {
+	return c.portal(ctx, url.Values{"customer": {customer}, "return_url": {returnURL}})
+}
+
+// CardUpdateURL returns a customer portal session that only takes a new card, which later
+// invoices are charged to, and then sends the customer back to returnURL.
+func (c *Client) CardUpdateURL(ctx context.Context, customer, returnURL string) (string, error) {
+	return c.portal(ctx, url.Values{
+		"customer":                          {customer},
+		"return_url":                        {returnURL},
+		"flow_data[type]":                   {"payment_method_update"},
+		"flow_data[after_completion][type]": {"redirect"},
+		"flow_data[after_completion][redirect][return_url]": {returnURL},
+	})
+}
+
+func (c *Client) portal(ctx context.Context, form url.Values) (string, error) {
 	var out struct {
 		URL string `json:"url"`
 	}
@@ -53,24 +66,36 @@ func (c *Client) PortalURL(ctx context.Context, customer, returnURL string, card
 	return out.URL, nil
 }
 
+// InvoiceStatus is a Stripe invoice's status.
+type InvoiceStatus string
+
+// The statuses an invoice can have.
+const (
+	InvoiceDraft         InvoiceStatus = "draft"
+	InvoiceOpen          InvoiceStatus = "open"
+	InvoicePaid          InvoiceStatus = "paid"
+	InvoiceUncollectible InvoiceStatus = "uncollectible"
+	InvoiceVoid          InvoiceStatus = "void"
+)
+
 // Invoice is an invoice as Stripe has it. Amount is its total in the currency's minor
 // unit, whether or not it is paid yet.
 type Invoice struct {
-	ID         string
-	Status     string
-	Amount     int64
-	Currency   string
-	HostedURL  string
-	PDF        string
-	Created    time.Time
-	PeriodFrom time.Time
-	PeriodTo   time.Time
+	ID          string
+	Status      InvoiceStatus
+	Amount      int64
+	Currency    string
+	HostedURL   string
+	PDF         string
+	Created     time.Time
+	PeriodStart time.Time
+	PeriodEnd   time.Time
 }
 
 const maxPage = 100
 
-// Invoices is a page of a subscription's invoices, newest first, after the invoice id the
-// previous page ended on, and whether more follow.
+// Invoices returns a page of a subscription's invoices, newest first, after the invoice id
+// the previous page ended on, and whether more follow.
 func (c *Client) Invoices(ctx context.Context, subscription, after string, limit int) ([]Invoice, bool, error) {
 	form := url.Values{
 		"subscription": {subscription},
@@ -82,15 +107,15 @@ func (c *Client) Invoices(ctx context.Context, subscription, after string, limit
 	var page struct {
 		HasMore bool `json:"has_more"`
 		Data    []struct {
-			ID          string `json:"id"`
-			Status      string `json:"status"`
-			Total       int64  `json:"total"`
-			Currency    string `json:"currency"`
-			HostedURL   string `json:"hosted_invoice_url"`
-			PDF         string `json:"invoice_pdf"`
-			Created     int64  `json:"created"`
-			PeriodStart int64  `json:"period_start"`
-			PeriodEnd   int64  `json:"period_end"`
+			ID          string        `json:"id"`
+			Status      InvoiceStatus `json:"status"`
+			Total       int64         `json:"total"`
+			Currency    string        `json:"currency"`
+			HostedURL   string        `json:"hosted_invoice_url"`
+			PDF         string        `json:"invoice_pdf"`
+			Created     int64         `json:"created"`
+			PeriodStart int64         `json:"period_start"`
+			PeriodEnd   int64         `json:"period_end"`
 		} `json:"data"`
 	}
 	if err := c.do(ctx, http.MethodGet, "/v1/invoices", form, "", &page); err != nil {
@@ -99,16 +124,40 @@ func (c *Client) Invoices(ctx context.Context, subscription, after string, limit
 	out := make([]Invoice, 0, len(page.Data))
 	for _, inv := range page.Data {
 		out = append(out, Invoice{
-			ID:         inv.ID,
-			Status:     inv.Status,
-			Amount:     inv.Total,
-			Currency:   strings.ToUpper(inv.Currency),
-			HostedURL:  inv.HostedURL,
-			PDF:        inv.PDF,
-			Created:    time.Unix(inv.Created, 0).UTC(),
-			PeriodFrom: time.Unix(inv.PeriodStart, 0).UTC(),
-			PeriodTo:   time.Unix(inv.PeriodEnd, 0).UTC(),
+			ID:          inv.ID,
+			Status:      inv.Status,
+			Amount:      inv.Total,
+			Currency:    strings.ToUpper(inv.Currency),
+			HostedURL:   inv.HostedURL,
+			PDF:         inv.PDF,
+			Created:     time.Unix(inv.Created, 0).UTC(),
+			PeriodStart: time.Unix(inv.PeriodStart, 0).UTC(),
+			PeriodEnd:   time.Unix(inv.PeriodEnd, 0).UTC(),
 		})
 	}
 	return out, page.HasMore, nil
+}
+
+// AllInvoices returns every invoice of a subscription, newest first, fetched a page at a
+// time as the loop asks for them. An error ends it.
+func (c *Client) AllInvoices(ctx context.Context, subscription string) iter.Seq2[Invoice, error] {
+	return func(yield func(Invoice, error) bool) {
+		after := ""
+		for {
+			page, more, err := c.Invoices(ctx, subscription, after, maxPage)
+			if err != nil {
+				yield(Invoice{}, err)
+				return
+			}
+			for _, inv := range page {
+				if !yield(inv, nil) {
+					return
+				}
+			}
+			if !more || len(page) == 0 {
+				return
+			}
+			after = page[len(page)-1].ID
+		}
+	}
 }

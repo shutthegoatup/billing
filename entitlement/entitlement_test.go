@@ -2,9 +2,11 @@ package entitlement
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -36,13 +38,13 @@ func TestPolicyAt(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.now.Sub(due).String(), func(t *testing.T) {
 			st := invoiced.At(due, tc.now)
-			if st.Stage != tc.stage || st.Allows(false) != tc.reads || st.Allows(true) != tc.writes {
+			if st.Stage != tc.stage || st.Allows(Read) != tc.reads || st.Allows(Write) != tc.writes {
 				t.Errorf("At = %+v", st)
 			}
 			switch {
-			case tc.hasNoStage && st.Next != nil:
+			case tc.hasNoStage && !st.Next.IsZero():
 				t.Errorf("Next = %v after the last stage", st.Next)
-			case !tc.hasNoStage && (st.Next == nil || !st.Next.Equal(tc.next)):
+			case !tc.hasNoStage && (st.Next.IsZero() || !st.Next.Equal(tc.next)):
 				t.Errorf("Next = %v, want %v", st.Next, tc.next)
 			}
 		})
@@ -57,10 +59,10 @@ func TestNothingOwedIsActive(t *testing.T) {
 
 func TestCheckNamesTheStage(t *testing.T) {
 	st := Standing{Stage: "read_only", Block: BlockChanges}
-	if err := st.Check(false); err != nil {
+	if err := st.Check(Read); err != nil {
 		t.Errorf("a read was refused: %v", err)
 	}
-	d, ok := As(fmt.Errorf("creating a workspace: %w", st.Check(true)))
+	d, ok := errors.AsType[*Denial](fmt.Errorf("creating a workspace: %w", st.Check(Write)))
 	if !ok || d.Reason != ReasonStanding || d.Stage != "read_only" {
 		t.Errorf("denial %+v", d)
 	}
@@ -106,5 +108,53 @@ func TestDetail(t *testing.T) {
 		if got := d.Error(); got != want {
 			t.Errorf("Error = %q, want %q", got, want)
 		}
+	}
+}
+
+func TestDetailWithoutTheNumbers(t *testing.T) {
+	cases := map[string]*Denial{
+		"your plan's seats limit is reached": {Reason: ReasonLimit, Feature: "seats"},
+		"not included in your plan":          {},
+	}
+	for want, d := range cases {
+		if got := d.Error(); got != want {
+			t.Errorf("Error = %q, want %q", got, want)
+		}
+	}
+}
+
+func TestADenialMarshalsAsAProblemHoweverItIsHeld(t *testing.T) {
+	d := Limit("members", 5, 5)
+	byValue, err := json.Marshal(*d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inStruct, err := json.Marshal(struct{ Error Denial }{*d})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byPointer, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(byValue) != string(byPointer) || !strings.Contains(string(inStruct), string(byPointer)) {
+		t.Errorf("by value %s, in a struct %s, by pointer %s", byValue, inStruct, byPointer)
+	}
+	if null, err := json.Marshal((*Denial)(nil)); err != nil || string(null) != "null" {
+		t.Errorf("a nil denial marshals as %s, %v", null, err)
+	}
+}
+
+func TestOfStagesWithTheSameAfterTheLaterApplies(t *testing.T) {
+	p := Policy{{Name: "grace", After: 0}, {Name: "read_only", After: 0, Block: BlockChanges}}
+	due := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	if st := p.At(due, due); st.Stage != "read_only" {
+		t.Errorf("At = %+v, want read_only", st)
+	}
+}
+
+func TestAStandingDenialWithNoStageStillReads(t *testing.T) {
+	if got := (Standing{Block: BlockPlan}).Check(Read).Error(); strings.Contains(got, "  ") {
+		t.Errorf("detail %q", got)
 	}
 }

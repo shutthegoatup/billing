@@ -34,7 +34,7 @@ func TestParseAcceptsAndReadsASignedEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.ID != "sub_1" || s.Quantity != 6 || s.CurrentPeriodEnd == nil {
+	if s.ID != "sub_1" || s.Quantity != 6 || s.CurrentPeriodEnd.IsZero() {
 		t.Errorf("subscription %+v", s)
 	}
 }
@@ -61,6 +61,10 @@ func TestParseRefuses(t *testing.T) {
 	}{
 		{"no header", updated, "", signedAt, ErrNoSignature},
 		{"no v1", updated, fmt.Sprintf("t=%d,v0=%s", signedAt.Unix(), good), signedAt, ErrNoSignature},
+		{"no t", updated, "v1=" + good, signedAt, ErrNoSignature},
+		{"a t that is not a number", updated, "t=soon,v1=" + good, signedAt, ErrNoSignature},
+		{"a v1 that is not hex", updated, fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), "zz"+good[2:]), signedAt, ErrNoSignature},
+		{"spaces and a bad v1 beside the good one", updated, fmt.Sprintf(" t=%d , v1=nothex , v1=%s ", signedAt.Unix(), good), signedAt, nil},
 		{"another secret", updated, fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), sign("whsec_b", signedAt, updated)), signedAt, ErrBadSignature},
 		{"a changed body", updated + " ", fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), good), signedAt, ErrBadSignature},
 		{"a changed timestamp", updated, fmt.Sprintf("t=%d,v1=%s", signedAt.Unix()+1, good), signedAt, ErrBadSignature},
@@ -78,13 +82,25 @@ func TestParseRefuses(t *testing.T) {
 }
 
 func TestParseWithNoSecretFails(t *testing.T) {
-	if _, err := (Webhook{}).Parse([]byte(updated), "t=1,v1=00"); err == nil {
-		t.Error("an endpoint with no secret accepted an event")
+	now := func() time.Time { return signedAt }
+	cases := map[string]struct {
+		secrets []string
+		key     string
+	}{
+		"none":                      {nil, "whsec_a"},
+		"an unset environment var":  {[]string{""}, ""},
+		"one empty beside a secret": {[]string{"whsec_a", ""}, ""},
+	}
+	for name, tc := range cases {
+		header := fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), sign(tc.key, signedAt, updated))
+		if _, err := (Webhook{Secrets: tc.secrets, Now: now}).Parse([]byte(updated), header); !errors.Is(err, ErrNoSecret) {
+			t.Errorf("%s: err = %v, want ErrNoSecret", name, err)
+		}
 	}
 }
 
 func TestSubscriptionOfAnotherEventFails(t *testing.T) {
-	if _, err := (Event{Type: "invoice.paid"}).Subscription(); err == nil {
+	if _, err := (Event{Type: "invoice.paid"}).Subscription(); !errors.Is(err, ErrNotSubscription) {
 		t.Error("read a subscription from invoice.paid")
 	}
 }
@@ -98,4 +114,43 @@ func FuzzParse(f *testing.F) {
 			_, _ = e.Subscription()
 		}
 	})
+}
+
+func TestParseASignedBodyThatIsNotAnEvent(t *testing.T) {
+	w := Webhook{Secrets: []string{"whsec_a"}, Now: func() time.Time { return signedAt }}
+	for _, body := range []string{`not json`, `{"type":"customer.subscription.updated","data":{"object":"not an object"}}`,
+		`{"type":"customer.subscription.updated","data":{"object":{"id":"sub_1","items":{"data":[]}}}}`} {
+		e, err := w.Parse([]byte(body), fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), sign("whsec_a", signedAt, body)))
+		if body == "not json" {
+			if err == nil {
+				t.Error("parsed a body that is not JSON")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		if _, err := e.Subscription(); err == nil {
+			t.Errorf("%s: read a subscription", body)
+		}
+	}
+}
+
+func TestSubscriptionID(t *testing.T) {
+	cases := map[string]struct {
+		e    Event
+		want string
+		err  error
+	}{
+		"a subscription event": {Event{Type: "customer.subscription.deleted", Object: []byte(`{"id":"sub_1","status":"canceled"}`)}, "sub_1", nil},
+		"another type":         {Event{Type: "invoice.paid", Object: []byte(`{"id":"in_1"}`)}, "", ErrNotSubscription},
+		"no id":                {Event{Type: "customer.subscription.updated", Object: []byte(`{}`)}, "", nil},
+		"not an object":        {Event{Type: "customer.subscription.updated", Object: []byte(`"sub_1"`)}, "", nil},
+	}
+	for name, tc := range cases {
+		id, err := tc.e.SubscriptionID()
+		if id != tc.want || (tc.want == "") != (err != nil) || (tc.err != nil && !errors.Is(err, tc.err)) {
+			t.Errorf("%s: SubscriptionID = %q, %v", name, id, err)
+		}
+	}
 }

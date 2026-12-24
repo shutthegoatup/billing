@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -20,8 +21,12 @@ const APIVersion = "2025-08-27.basil"
 const maxResponse = 4 << 20
 
 // Client calls Stripe Billing with one secret key. Its zero value is not usable: set
-// APIKey. It does not retry; a failed call returns an error for the host's own retry, with
-// the same idempotency key.
+// APIKey. It is safe for concurrent use.
+//
+// It does not retry: a failed call returns an error for the host's own retry, with the same
+// idempotency key. Stripe keeps a key's answer for at least a day, including a failure once
+// the request had begun, such as a declined card, so a different request needs a new key.
+// A key expires: a host must record what it created, not rely on the key to find it again.
 type Client struct {
 	APIKey string
 	// BaseURL defaults to https://api.stripe.com.
@@ -36,14 +41,15 @@ var defaultHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
 // Error is a response from Stripe that was not a success.
 type Error struct {
-	HTTPStatus int
+	HTTPStatus int    `json:"-"`
 	Type       string `json:"type"`
 	Code       string `json:"code"`
 	Param      string `json:"param"`
 	Message    string `json:"message"`
-	RequestID  string
+	RequestID  string `json:"-"`
 }
 
+// Error is the status, Stripe's code and its message.
 func (e *Error) Error() string {
 	msg := e.Message
 	if msg == "" {
@@ -55,9 +61,9 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("stripe: %d: %s", e.HTTPStatus, msg)
 }
 
-// Temporary reports whether the same request may succeed if sent again: a conflict, a
-// rate limit or a fault on Stripe's side.
-func (e *Error) Temporary() bool {
+// Retryable reports whether the same request, with the same idempotency key, may succeed
+// if sent again: a conflict, a rate limit or a fault on Stripe's side.
+func (e *Error) Retryable() bool {
 	return e.HTTPStatus == http.StatusConflict || e.HTTPStatus == http.StatusTooManyRequests ||
 		e.HTTPStatus >= 500
 }
@@ -134,8 +140,13 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, i
 	return nil
 }
 
-func setMetadata(form url.Values, metadata map[string]string) {
+// setMetadata refuses a key with brackets, which would be read as a different field.
+func setMetadata(form url.Values, metadata map[string]string) error {
 	for k, v := range metadata {
+		if k == "" || strings.ContainsAny(k, "[]") {
+			return fmt.Errorf("stripe: metadata key %q is empty or has a bracket", k)
+		}
 		form.Set("metadata["+k+"]", v)
 	}
+	return nil
 }

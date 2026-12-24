@@ -35,10 +35,10 @@ Go 1.27 or later.
 ```go
 c := &billing.Client{APIKey: os.Getenv("STRIPE_SECRET_KEY")}
 
-customer, err := c.CreateCustomer(ctx, billing.NewCustomer{
+customer, err := c.CreateCustomer(ctx, billing.CustomerParams{
 	Name: org.Name, Email: owner.Email, IdempotencyKey: "org:" + org.ID,
 })
-sub, err := c.CreateSubscription(ctx, billing.NewSubscription{
+sub, err := c.CreateSubscription(ctx, billing.SubscriptionParams{
 	Customer: customer, Price: seatPrice, Quantity: members,
 	Metadata:       map[string]string{"org": org.ID},
 	IdempotencyKey: "subscription:" + org.ID,
@@ -57,11 +57,37 @@ hook := billing.Webhook{Secrets: []string{os.Getenv("STRIPE_WEBHOOK_SECRET")}}
 e, err := hook.Parse(body, r.Header.Get("Stripe-Signature"))
 if err != nil { /* 400 */ }
 if e.IsSubscription() {
-	sub, err := e.Subscription()
-	// Stripe does not deliver in order: store sub only if e.Created is newer than
-	// the last event stored for sub.ID.
+	sub, err := c.Refresh(ctx, e)
+	// Store sub against sub.Metadata["org"].
 }
 ```
+
+Each event is a poke, and what is stored is the subscription as Stripe has it now. Stripe
+delivers late, twice and out of order, and an event's `created` is in whole seconds, so
+two events can't always be ordered. Refreshing makes all of that end at the current state,
+and a missed event is made good by the next. `Event.Subscription` reads the snapshot an
+event carries, for logging what it said.
+
+Stripe owns the status, and moves it like this ([Subscription
+statuses](https://docs.stripe.com/billing/subscriptions/overview)):
+
+| From | To | `Standing` |
+| --- | --- | --- |
+| `incomplete` | `active`, `incomplete_expired` | plan blocked |
+| `trialing` | `active`, `past_due`, `canceled`, `paused` | nothing blocked |
+| `active` | `past_due`, `canceled` | nothing blocked |
+| `past_due` | `active`, `unpaid`, `canceled` | nothing blocked, while Stripe retries |
+| `unpaid` | `active`, `canceled` | plan blocked |
+| `paused` | `active`, `canceled` | plan blocked |
+| `canceled`, `incomplete_expired` | — | plan blocked |
+
+The host does not check moves: whatever Stripe says it is, it is.
+
+The package receives nothing itself: `Parse` takes the body and the header, however they
+arrived. A host that does the work in a job queue calls `Parse` in its handler, before
+queueing, because a signature goes stale after five minutes and Stripe should get a 400
+for a bad one. It queues `e.SubscriptionID()`, deduplicated while queued, and the job
+calls `GetSubscription`: five events about one subscription make one fetch.
 
 ## Entitlement
 
@@ -77,7 +103,11 @@ st = entitlement.Policy{
 	{Name: "locked", After: 37 * day, Block: entitlement.BlockChanges | entitlement.BlockPlan},
 }.At(studio.RenewalDue, time.Now())
 
-if err := st.Check(r.Method != http.MethodGet); err != nil {
+access := entitlement.Write
+if r.Method == http.MethodGet {
+	access = entitlement.Read
+}
+if err := st.Check(access); err != nil {
 	return err // an *entitlement.Denial
 }
 if !plan.Includes("gift-cards") {
@@ -88,9 +118,14 @@ if members >= plan.MaxMembers {
 }
 ```
 
+A standing is worked out when it is asked for, never stored, so it cannot go stale. What
+should happen as a stage begins, such as an email saying the account is now read-only, is
+a job scheduled for `Standing.Next`, which works the standing out again when it runs.
+
 `BlockPlan` means the paid plan grants nothing; the product decides whether that is its
 free plan or a locked account. A `Denial` is an error and an `http.Handler`, written as an
-RFC 9457 problem with status 402:
+RFC 9457 problem with status 402. Find one in an error chain with
+`errors.AsType[*entitlement.Denial](err)`:
 
 ```json
 {"type": "https://shutthegoatup.com/problems/not-entitled", "title": "Not entitled",
