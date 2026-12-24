@@ -86,7 +86,7 @@ jobs:
   # requests' titles.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [test, lint, vulnerabilities]
+    needs: [test, lint, vulnerabilities, contract]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
