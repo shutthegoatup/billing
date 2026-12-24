@@ -86,7 +86,7 @@ type Invoice struct {
 	Amount      int64
 	Currency    string
 	HostedURL   string
-	PDF         string
+	PDFURL      string
 	Created     time.Time
 	PeriodStart time.Time
 	PeriodEnd   time.Time
@@ -94,15 +94,24 @@ type Invoice struct {
 
 const maxPage = 100
 
-// Invoices returns a page of a subscription's invoices, newest first, after the invoice id
-// the previous page ended on, and whether more follow.
-func (c *Client) Invoices(ctx context.Context, subscription, after string, limit int) ([]Invoice, bool, error) {
-	form := url.Values{
-		"subscription": {subscription},
-		"limit":        {strconv.Itoa(max(1, min(limit, maxPage)))},
+// InvoiceParams is the page of a subscription's invoices [Client.Invoices] asks for.
+type InvoiceParams struct {
+	Subscription string
+	// After is the id of the invoice the previous page ended on, or empty for the first.
+	After string
+	// Limit is at most 100. Zero leaves it to Stripe's default, 10.
+	Limit int
+}
+
+// Invoices returns a page of a subscription's invoices, newest first, and whether more
+// follow.
+func (c *Client) Invoices(ctx context.Context, p InvoiceParams) ([]Invoice, bool, error) {
+	form := url.Values{"subscription": {p.Subscription}}
+	if p.Limit > 0 {
+		form.Set("limit", strconv.Itoa(min(p.Limit, maxPage)))
 	}
-	if after != "" {
-		form.Set("starting_after", after)
+	if p.After != "" {
+		form.Set("starting_after", p.After)
 	}
 	var page struct {
 		HasMore bool `json:"has_more"`
@@ -129,7 +138,7 @@ func (c *Client) Invoices(ctx context.Context, subscription, after string, limit
 			Amount:      inv.Total,
 			Currency:    strings.ToUpper(inv.Currency),
 			HostedURL:   inv.HostedURL,
-			PDF:         inv.PDF,
+			PDFURL:      inv.PDF,
 			Created:     unixTime(inv.Created),
 			PeriodStart: unixTime(inv.PeriodStart),
 			PeriodEnd:   unixTime(inv.PeriodEnd),
@@ -144,7 +153,7 @@ func (c *Client) AllInvoices(ctx context.Context, subscription string) iter.Seq2
 	return func(yield func(Invoice, error) bool) {
 		after := ""
 		for {
-			page, more, err := c.Invoices(ctx, subscription, after, maxPage)
+			page, more, err := c.Invoices(ctx, InvoiceParams{Subscription: subscription, After: after, Limit: maxPage})
 			if err != nil {
 				yield(Invoice{}, err)
 				return

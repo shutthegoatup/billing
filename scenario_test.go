@@ -38,6 +38,7 @@ type fakeStripe struct {
 }
 
 func newFakeStripe(t *testing.T, now time.Time) (*fakeStripe, *billing.Client) {
+	t.Helper()
 	f := &fakeStripe{t: t, now: now, subs: map[string]map[string]any{}, replays: map[string][]byte{}}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
@@ -222,7 +223,7 @@ func (h *host) createProject(subscription string) error {
 }
 
 func TestASeatSubscriptionsLife(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	start := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
 	stripe, c := newFakeStripe(t, start)
 	h := newHost(stripe, c)
@@ -274,22 +275,22 @@ func TestASeatSubscriptionsLife(t *testing.T) {
 	}
 
 	// A sixth member joins, and the retry of the same change is not charged twice.
-	joined, err := c.SetQuantity(ctx, h.latest[sub.ID], 6, billing.ProrateNextInvoice, "membership:6:joined")
+	joined, err := c.SetQuantity(ctx, h.latest[sub.ID], billing.QuantityParams{Quantity: 6, Proration: billing.ProrateNextInvoice, IdempotencyKey: "membership:6:joined"})
 	if err != nil || joined.Quantity != 6 {
 		t.Fatalf("SetQuantity = %+v, %v", joined, err)
 	}
-	left, err := c.SetQuantity(ctx, joined, 5, billing.ProrateNextInvoice, "membership:6:left")
+	left, err := c.SetQuantity(ctx, joined, billing.QuantityParams{Quantity: 5, Proration: billing.ProrateNextInvoice, IdempotencyKey: "membership:6:left"})
 	if err != nil || left.Quantity != 5 {
 		t.Fatalf("SetQuantity = %+v, %v", left, err)
 	}
-	if _, err := c.SetQuantity(ctx, left, 6, billing.ProrateNextInvoice, "membership:7:joined"); err != nil {
+	if _, err := c.SetQuantity(ctx, left, billing.QuantityParams{Quantity: 6, Proration: billing.ProrateNextInvoice, IdempotencyKey: "membership:7:joined"}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := c.GetSubscription(ctx, sub.ID); got.Quantity != 6 {
 		t.Fatalf("after join, leave, join: quantity %d, want 6", got.Quantity)
 	}
 
-	if _, err := c.CancelAtPeriodEnd(ctx, sub.ID); err != nil {
+	if _, err := c.CancelSubscriptionAtPeriodEnd(ctx, sub.ID); err != nil {
 		t.Fatal(err)
 	}
 	stripe.advance(30 * 24 * time.Hour)
@@ -300,7 +301,7 @@ func TestASeatSubscriptionsLife(t *testing.T) {
 }
 
 func TestEventsDeliveredLateDoNotUndoLaterOnes(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	stripe, c := newFakeStripe(t, time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
 	h := newHost(stripe, c)
 	sub, err := c.CreateSubscription(ctx, billing.SubscriptionParams{Customer: "cus_1", Price: "price_1", Quantity: 1})
@@ -323,7 +324,7 @@ func TestEventsDeliveredLateDoNotUndoLaterOnes(t *testing.T) {
 }
 
 func TestEventsInOneSecondEndAtTheCurrentState(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	stripe, c := newFakeStripe(t, time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
 	h := newHost(stripe, c)
 	sub, err := c.CreateSubscription(ctx, billing.SubscriptionParams{Customer: "cus_1", Price: "price_1", Quantity: 1})
@@ -338,7 +339,7 @@ func TestEventsInOneSecondEndAtTheCurrentState(t *testing.T) {
 	for _, d := range []delivery{paid, unpaid, pastDue} {
 		h.receive(t, d)
 	}
-	if got := h.latest[sub.ID].Status; got != billing.StatusActive {
+	if got := h.latest[sub.ID].Status; got != billing.SubscriptionActive {
 		t.Fatalf("after three events in one second, delivered out of order: %s, want active", got)
 	}
 }
@@ -347,7 +348,7 @@ func TestEventsInOneSecondEndAtTheCurrentState(t *testing.T) {
 // whole seconds, so it cannot order two events in one.
 func TestTheNewestSnapshotCannotOrderASecond(t *testing.T) {
 	stripe, c := newFakeStripe(t, time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
-	sub, err := c.CreateSubscription(context.Background(), billing.SubscriptionParams{Customer: "cus_1", Price: "price_1", Quantity: 1})
+	sub, err := c.CreateSubscription(t.Context(), billing.SubscriptionParams{Customer: "cus_1", Price: "price_1", Quantity: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,12 +380,14 @@ func TestRefreshNeedsASubscriptionEvent(t *testing.T) {
 		"a deleted one?": {Type: "customer.subscription.updated", Object: []byte(`{"id":"sub_gone"}`)},
 	}
 	for name, e := range cases {
-		if _, err := c.Refresh(context.Background(), e); err == nil {
-			t.Errorf("%s: no error", name)
-		}
+		t.Run(name, func(t *testing.T) {
+			if _, err := c.Refresh(t.Context(), e); err == nil {
+				t.Error("no error")
+			}
+		})
 	}
-	_, err := c.Refresh(context.Background(), cases["a deleted one?"])
-	if !billing.IsNotFound(err) {
+	_, err := c.Refresh(t.Context(), cases["a deleted one?"])
+	if !errors.Is(err, billing.ErrNotFound) {
 		t.Errorf("a subscription Stripe does not have: %v, want not found", err)
 	}
 }
@@ -392,7 +395,7 @@ func TestRefreshNeedsASubscriptionEvent(t *testing.T) {
 func TestAReplayedEventIsRefused(t *testing.T) {
 	stripe, c := newFakeStripe(t, time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
 	h := newHost(stripe, c)
-	sub, err := c.CreateSubscription(context.Background(), billing.SubscriptionParams{Customer: "cus_1", Price: "price_1", Quantity: 1})
+	sub, err := c.CreateSubscription(t.Context(), billing.SubscriptionParams{Customer: "cus_1", Price: "price_1", Quantity: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +440,7 @@ func TestAStudioInvoicedByHandLapses(t *testing.T) {
 func TestASubscriptionGivenASecondPriceIsAcknowledged(t *testing.T) {
 	f, c := newFakeStripe(t, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	h := newHost(f, c)
-	sub, err := c.CreateSubscription(context.Background(), billing.SubscriptionParams{Customer: "cus_1", Price: "price_seat", Quantity: 1})
+	sub, err := c.CreateSubscription(t.Context(), billing.SubscriptionParams{Customer: "cus_1", Price: "price_seat", Quantity: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,7 +1,6 @@
 package billing
 
 import (
-	"context"
 	"os"
 	"testing"
 	"time"
@@ -21,7 +20,7 @@ func stripeMock(t *testing.T) *Client {
 
 func TestEveryRequestIsOneStripeAccepts(t *testing.T) {
 	c := stripeMock(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	customer, err := c.CreateCustomer(ctx, CustomerParams{
 		Name: "Studio", Email: "owner@example.com", Metadata: map[string]string{"org": "42"}, IdempotencyKey: "org:42",
@@ -48,18 +47,18 @@ func TestEveryRequestIsOneStripeAccepts(t *testing.T) {
 			return err
 		},
 		"SetQuantity": func() error {
-			_, err := c.SetQuantity(ctx, sub, 7, ProrateNextInvoice, "membership:9:joined")
+			_, err := c.SetQuantity(ctx, sub, QuantityParams{Quantity: 7, Proration: ProrateNextInvoice, IdempotencyKey: "membership:9:joined"})
 			return err
 		},
-		"CancelAtPeriodEnd": func() error { _, err := c.CancelAtPeriodEnd(ctx, sub.ID); return err },
+		"CancelAtPeriodEnd": func() error { _, err := c.CancelSubscriptionAtPeriodEnd(ctx, sub.ID); return err },
 		"KeepRenewing":      func() error { _, err := c.KeepRenewing(ctx, sub.ID); return err },
-		"Cancel":            func() error { _, err := c.Cancel(ctx, sub.ID); return err },
+		"Cancel":            func() error { _, err := c.CancelSubscription(ctx, sub.ID); return err },
 		"PortalURL":         func() error { _, err := c.PortalURL(ctx, customer, "https://app.example/billing"); return err },
 		"CardUpdateURL": func() error {
 			_, err := c.CardUpdateURL(ctx, customer, "https://app.example/billing")
 			return err
 		},
-		"Invoices": func() error { _, _, err := c.Invoices(ctx, sub.ID, "", 10); return err },
+		"Invoices": func() error { _, _, err := c.Invoices(ctx, InvoiceParams{Subscription: sub.ID, Limit: 10}); return err },
 	}
 	for name, step := range steps {
 		t.Run(name, func(t *testing.T) {
@@ -72,7 +71,7 @@ func TestEveryRequestIsOneStripeAccepts(t *testing.T) {
 
 func TestAnUnknownProrationIsRefused(t *testing.T) {
 	c := stripeMock(t)
-	if _, err := c.SetQuantity(context.Background(), Subscription{ID: "sub_1", ItemID: "si_1"}, 1, "not_a_proration", ""); err == nil {
+	if _, err := c.SetQuantity(t.Context(), Subscription{ID: "sub_1", ItemID: "si_1"}, QuantityParams{Quantity: 1, Proration: "not_a_proration"}); err == nil {
 		t.Error("stripe-mock accepted a proration_behavior Stripe does not have")
 	}
 }

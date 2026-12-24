@@ -22,11 +22,12 @@ const StageActive = "active"
 // Access is what a request does with a tenant's data.
 type Access uint8
 
+// Write is the zero Access, so an Access left unset is checked as strictly as it can be.
 const (
-	// Read leaves everything as it was.
-	Read Access = iota
 	// Write changes something.
-	Write
+	Write Access = iota
+	// Read leaves everything as it was.
+	Read
 )
 
 // Standing is where a tenant's billing stands at a moment. Its zero value blocks nothing.

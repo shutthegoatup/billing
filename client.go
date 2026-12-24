@@ -1,7 +1,6 @@
 package billing
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,9 +57,18 @@ func (e *Error) Error() string {
 		msg = http.StatusText(e.HTTPStatus)
 	}
 	if e.Code != "" {
-		return fmt.Sprintf("stripe: %d %s: %s", e.HTTPStatus, e.Code, msg)
+		return fmt.Sprintf("billing: stripe %d %s: %s", e.HTTPStatus, e.Code, msg)
 	}
-	return fmt.Sprintf("stripe: %d: %s", e.HTTPStatus, msg)
+	return fmt.Sprintf("billing: stripe %d: %s", e.HTTPStatus, msg)
+}
+
+// ErrNotFound is Stripe saying the object does not exist: errors.Is reports an [*Error] that
+// is a 404 as ErrNotFound.
+var ErrNotFound = errors.New("billing: not found")
+
+// Is reports whether e is target, for [ErrNotFound].
+func (e *Error) Is(target error) bool {
+	return target == ErrNotFound && e.HTTPStatus == http.StatusNotFound
 }
 
 // Retryable reports whether sending the same request again, with the same idempotency key,
@@ -99,15 +107,9 @@ func unanswered(ctx context.Context, err error) error {
 	return &noAnswer{err}
 }
 
-// IsNotFound reports whether err is Stripe saying the object does not exist.
-func IsNotFound(err error) bool {
-	e, ok := errors.AsType[*Error](err)
-	return ok && e.HTTPStatus == http.StatusNotFound
-}
-
 func (c *Client) do(ctx context.Context, method, path string, form url.Values, idempotencyKey string, out any) error {
 	if c.APIKey == "" {
-		return errors.New("stripe: no API key")
+		return errors.New("billing: no API key")
 	}
 	base := c.BaseURL
 	if base == "" {
@@ -120,11 +122,11 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, i
 			target += "?" + form.Encode()
 		}
 	} else {
-		body = bytes.NewReader([]byte(form.Encode()))
+		body = strings.NewReader(form.Encode())
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
-		return fmt.Errorf("stripe: %w", err)
+		return fmt.Errorf("billing: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	version := c.Version
@@ -145,12 +147,12 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, i
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return unanswered(ctx, fmt.Errorf("stripe: %s %s: %w", method, path, err))
+		return unanswered(ctx, fmt.Errorf("billing: %s %s: %w", method, path, err))
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
 	if err != nil {
-		return unanswered(ctx, fmt.Errorf("stripe: %s %s: reading response: %w", method, path, err))
+		return unanswered(ctx, fmt.Errorf("billing: %s %s: reading response: %w", method, path, err))
 	}
 	if resp.StatusCode >= 300 {
 		var wrapped struct {
@@ -167,7 +169,7 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, i
 		return nil
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("stripe: %s %s: decoding response: %w", method, path, err)
+		return fmt.Errorf("billing: %s %s: decoding response: %w", method, path, err)
 	}
 	return nil
 }
@@ -176,7 +178,7 @@ func (c *Client) do(ctx context.Context, method, path string, form url.Values, i
 func setMetadata(form url.Values, metadata map[string]string) error {
 	for k, v := range metadata {
 		if k == "" || strings.ContainsAny(k, "[]") {
-			return fmt.Errorf("stripe: metadata key %q is empty or has a bracket", k)
+			return fmt.Errorf("billing: metadata key %q is empty or has a bracket", k)
 		}
 		form.Set("metadata["+k+"]", v)
 	}

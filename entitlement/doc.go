@@ -4,7 +4,7 @@
 // A [Standing] is what billing blocks: nothing, changes (the tenant may read but not
 // write), or the plan itself (it grants nothing, and the product falls back to its free
 // plan or locks the tenant out, as it chooses). It comes from a provider, such as
-// billing.Subscription.Standing, or from a [Policy] of stages after an unpaid due date for
+// [github.com/shutthegoatup/billing.Subscription.Standing], or from a [Policy] of stages after an unpaid due date for
 // a tenant invoiced by hand.
 //
 // What each plan includes stays in the product. When the product refuses a request because

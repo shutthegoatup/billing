@@ -21,16 +21,16 @@ const DefaultTolerance = 5 * time.Minute
 var (
 	// ErrNoSecret is a [Webhook] with no secrets, or an empty one, such as from an unset
 	// environment variable: an empty key is one anyone can sign with.
-	ErrNoSecret = errors.New("stripe webhook: a signing secret is missing")
+	ErrNoSecret = errors.New("billing: webhook a signing secret is missing")
 	// ErrNoSignature is a Stripe-Signature header without a timestamp or a v1 signature.
-	ErrNoSignature = errors.New("stripe webhook: no signature")
+	ErrNoSignature = errors.New("billing: webhook no signature")
 	// ErrBadSignature is a body that none of the secrets signed.
-	ErrBadSignature = errors.New("stripe webhook: signature does not match")
+	ErrBadSignature = errors.New("billing: webhook signature does not match")
 	// ErrStale is a signed body whose timestamp is further from now than the tolerance,
 	// such as one replayed.
-	ErrStale = errors.New("stripe webhook: timestamp outside tolerance")
+	ErrStale = errors.New("billing: webhook timestamp outside tolerance")
 	// ErrNotSubscription is an event that is not about a subscription.
-	ErrNotSubscription = errors.New("stripe webhook: not a subscription event")
+	ErrNotSubscription = errors.New("billing: webhook not a subscription event")
 )
 
 // Webhook verifies and reads the events Stripe sends to one endpoint.
@@ -40,8 +40,9 @@ type Webhook struct {
 	Secrets []string
 	// Tolerance defaults to [DefaultTolerance].
 	Tolerance time.Duration
-	// Now defaults to time.Now, and is for tests. Verify an event as it arrives, before
-	// queueing any work for it: a signature goes stale after Tolerance.
+	// Now returns the time a signature's timestamp is checked against. If nil, it is
+	// time.Now. Verify an event as it arrives, before queueing any work for it: a signature
+	// goes stale after Tolerance.
 	Now func() time.Time
 }
 
@@ -54,10 +55,10 @@ type Event struct {
 	Object     json.RawMessage
 }
 
-// Parse checks that body was signed by Stripe recently, from its Stripe-Signature header,
-// and reads it. Pass the body exactly as it arrived: any change breaks the signature.
-func (w Webhook) Parse(body []byte, signature string) (Event, error) {
-	if err := w.verify(body, signature); err != nil {
+// Parse checks that body was signed by Stripe recently, from header, its Stripe-Signature
+// header, and reads it. Pass the body exactly as it arrived: any change breaks the signature.
+func (w Webhook) Parse(body []byte, header string) (Event, error) {
+	if err := w.verify(body, header); err != nil {
 		return Event{}, err
 	}
 	var raw struct {
@@ -70,12 +71,12 @@ func (w Webhook) Parse(body []byte, signature string) (Event, error) {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return Event{}, fmt.Errorf("stripe webhook: %w", err)
+		return Event{}, fmt.Errorf("billing: webhook: %w", err)
 	}
 	return Event{
 		ID:         raw.ID,
 		Type:       raw.Type,
-		Created:    time.Unix(raw.Created, 0).UTC(),
+		Created:    unixTime(raw.Created),
 		APIVersion: raw.APIVersion,
 		Object:     raw.Data.Object,
 	}, nil
@@ -103,8 +104,8 @@ func (w Webhook) verify(body []byte, header string) error {
 	}
 	for _, secret := range w.Secrets {
 		mac := hmac.New(sha256.New, []byte(secret))
-		_, _ = fmt.Fprintf(mac, "%d.", ts)
-		_, _ = mac.Write(body)
+		fmt.Fprintf(mac, "%d.", ts)
+		mac.Write(body)
 		want := mac.Sum(nil)
 		for _, sig := range sigs {
 			if hmac.Equal(want, sig) {
@@ -147,7 +148,7 @@ func (e Event) Subscription() (Subscription, error) {
 	}
 	var raw stripeSubscription
 	if err := json.Unmarshal(e.Object, &raw); err != nil {
-		return Subscription{}, fmt.Errorf("stripe webhook: %w", err)
+		return Subscription{}, fmt.Errorf("billing: webhook: %w", err)
 	}
 	return raw.decode()
 }
@@ -174,8 +175,11 @@ func (e Event) SubscriptionID() (string, error) {
 	var object struct {
 		ID string `json:"id"`
 	}
-	if err := json.Unmarshal(e.Object, &object); err != nil || object.ID == "" {
-		return "", fmt.Errorf("stripe webhook: %s names no subscription", e.ID)
+	if err := json.Unmarshal(e.Object, &object); err != nil {
+		return "", fmt.Errorf("billing: webhook %s: %w", e.ID, err)
+	}
+	if object.ID == "" {
+		return "", fmt.Errorf("billing: webhook %s names no subscription", e.ID)
 	}
 	return object.ID, nil
 }

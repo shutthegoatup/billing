@@ -45,8 +45,10 @@ sub, err := c.CreateSubscription(ctx, billing.SubscriptionParams{
 })
 
 // A member joins.
-sub, err = c.SetQuantity(ctx, sub, members+1, billing.ProrateNextInvoice,
-	"membership:"+membership.ID+":joined")
+sub, err = c.SetQuantity(ctx, sub, billing.QuantityParams{
+	Quantity: members + 1, Proration: billing.ProrateNextInvoice,
+	IdempotencyKey: "membership:" + membership.ID + ":joined",
+})
 ```
 
 In the webhook handler:

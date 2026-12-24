@@ -13,30 +13,30 @@ import (
 	"github.com/shutthegoatup/billing/entitlement"
 )
 
-// Status is a Stripe subscription's status. Stripe moves it; the README's table says how.
-type Status string
+// SubscriptionStatus is a Stripe subscription's status. Stripe moves it; the README's table says how.
+type SubscriptionStatus string
 
 // The statuses a subscription can have.
 const (
-	StatusTrialing          Status = "trialing"
-	StatusActive            Status = "active"
-	StatusPastDue           Status = "past_due"
-	StatusUnpaid            Status = "unpaid"
-	StatusIncomplete        Status = "incomplete"
-	StatusIncompleteExpired Status = "incomplete_expired"
-	StatusCanceled          Status = "canceled"
-	StatusPaused            Status = "paused"
+	SubscriptionTrialing          SubscriptionStatus = "trialing"
+	SubscriptionActive            SubscriptionStatus = "active"
+	SubscriptionPastDue           SubscriptionStatus = "past_due"
+	SubscriptionUnpaid            SubscriptionStatus = "unpaid"
+	SubscriptionIncomplete        SubscriptionStatus = "incomplete"
+	SubscriptionIncompleteExpired SubscriptionStatus = "incomplete_expired"
+	SubscriptionCanceled          SubscriptionStatus = "canceled"
+	SubscriptionPaused            SubscriptionStatus = "paused"
 )
 
 // Subscription is a Stripe subscription with one item, the only shape this package
 // creates: one price, bought in some quantity.
 type Subscription struct {
-	ID       string
-	Customer string
-	Status   Status
-	ItemID   string
-	PriceID  string
-	Quantity int
+	ID         string
+	CustomerID string
+	Status     SubscriptionStatus
+	ItemID     string
+	PriceID    string
+	Quantity   int
 	// CurrentPeriodEnd and TrialEnd are zero when Stripe sends none.
 	CurrentPeriodEnd  time.Time
 	TrialEnd          time.Time
@@ -53,7 +53,7 @@ type Subscription struct {
 // cleared, blocks the plan.
 func (s Subscription) Standing() entitlement.Standing {
 	switch s.Status {
-	case StatusActive, StatusTrialing, StatusPastDue:
+	case SubscriptionActive, SubscriptionTrialing, SubscriptionPastDue:
 		return entitlement.Standing{Stage: string(s.Status)}
 	default:
 		return entitlement.Standing{Stage: string(s.Status), Block: entitlement.BlockPlan}
@@ -61,14 +61,14 @@ func (s Subscription) Standing() entitlement.Standing {
 }
 
 type stripeSubscription struct {
-	ID                string            `json:"id"`
-	Customer          json.RawMessage   `json:"customer"`
-	Status            Status            `json:"status"`
-	CurrentPeriodEnd  int64             `json:"current_period_end"`
-	TrialEnd          int64             `json:"trial_end"`
-	CancelAtPeriodEnd bool              `json:"cancel_at_period_end"`
-	Metadata          map[string]string `json:"metadata"`
-	Created           int64             `json:"created"`
+	ID                string             `json:"id"`
+	Customer          json.RawMessage    `json:"customer"`
+	Status            SubscriptionStatus `json:"status"`
+	CurrentPeriodEnd  int64              `json:"current_period_end"`
+	TrialEnd          int64              `json:"trial_end"`
+	CancelAtPeriodEnd bool               `json:"cancel_at_period_end"`
+	Metadata          map[string]string  `json:"metadata"`
+	Created           int64              `json:"created"`
 	Items             struct {
 		Data []struct {
 			ID               string `json:"id"`
@@ -83,7 +83,7 @@ type stripeSubscription struct {
 
 // ErrNotOneItem is a subscription with more or fewer than one item, such as one given a
 // second price in Stripe's dashboard. Retrying will not help.
-var ErrNotOneItem = errors.New("stripe: subscription does not have exactly one item")
+var ErrNotOneItem = errors.New("billing: subscription does not have exactly one item")
 
 func (raw stripeSubscription) decode() (Subscription, error) {
 	if len(raw.Items.Data) != 1 {
@@ -92,7 +92,7 @@ func (raw stripeSubscription) decode() (Subscription, error) {
 	item := raw.Items.Data[0]
 	s := Subscription{
 		ID:                raw.ID,
-		Customer:          objectID(raw.Customer),
+		CustomerID:        objectID(raw.Customer),
 		Status:            raw.Status,
 		ItemID:            item.ID,
 		PriceID:           item.Price.ID,
@@ -150,7 +150,7 @@ type SubscriptionParams struct {
 // CreateSubscription starts a subscription to one price.
 func (c *Client) CreateSubscription(ctx context.Context, p SubscriptionParams) (Subscription, error) {
 	if p.Quantity < 1 {
-		return Subscription{}, fmt.Errorf("stripe: quantity %d is less than 1", p.Quantity)
+		return Subscription{}, fmt.Errorf("billing: quantity %d is less than 1", p.Quantity)
 	}
 	form := url.Values{
 		"customer":           {p.Customer},
@@ -184,35 +184,44 @@ const (
 	ProrateNone Proration = "none"
 )
 
+// QuantityParams is what [Client.SetQuantity] asks Stripe for.
+type QuantityParams struct {
+	Quantity  int
+	Proration Proration
+	// IdempotencyKey should name the event that changed the quantity, such as a
+	// membership's id and whether it joined or left. A key built from the new quantity is
+	// reused when a seat is added, removed and added again, and Stripe answers the third
+	// with the first's reply.
+	IdempotencyKey string
+}
+
 // SetQuantity changes how many of its price s is charged for, such as when a seat is added.
-// The idempotency key should name the event that changed it, such as a membership's id and
-// whether it joined or left. A key built from the new quantity is reused when a seat is
-// added, removed and added again, and Stripe answers the third with the first's reply.
-func (c *Client) SetQuantity(ctx context.Context, s Subscription, quantity int, proration Proration, idempotencyKey string) (Subscription, error) {
-	if quantity < 1 {
-		return Subscription{}, fmt.Errorf("stripe: quantity %d is less than 1", quantity)
+func (c *Client) SetQuantity(ctx context.Context, s Subscription, p QuantityParams) (Subscription, error) {
+	if p.Quantity < 1 {
+		return Subscription{}, fmt.Errorf("billing: quantity %d is less than 1", p.Quantity)
 	}
 	form := url.Values{
 		"items[0][id]":       {s.ItemID},
-		"items[0][quantity]": {strconv.Itoa(quantity)},
+		"items[0][quantity]": {strconv.Itoa(p.Quantity)},
 	}
-	if proration != "" {
-		form.Set("proration_behavior", string(proration))
+	if p.Proration != "" {
+		form.Set("proration_behavior", string(p.Proration))
 	}
-	return c.subscription(ctx, http.MethodPost, s.ID, form, idempotencyKey)
+	return c.subscription(ctx, http.MethodPost, s.ID, form, p.IdempotencyKey)
 }
 
-// Cancel ends the subscription now.
-func (c *Client) Cancel(ctx context.Context, id string) (Subscription, error) {
+// CancelSubscription ends the subscription now.
+func (c *Client) CancelSubscription(ctx context.Context, id string) (Subscription, error) {
 	return c.subscription(ctx, http.MethodDelete, id, nil, "")
 }
 
-// CancelAtPeriodEnd ends the subscription when its paid period runs out.
-func (c *Client) CancelAtPeriodEnd(ctx context.Context, id string) (Subscription, error) {
+// CancelSubscriptionAtPeriodEnd ends the subscription when its paid period runs out.
+func (c *Client) CancelSubscriptionAtPeriodEnd(ctx context.Context, id string) (Subscription, error) {
 	return c.setCancelAtPeriodEnd(ctx, id, true)
 }
 
-// KeepRenewing takes back a [Client.CancelAtPeriodEnd] whose period has not yet run out.
+// KeepRenewing takes back a [Client.CancelSubscriptionAtPeriodEnd] whose period has not yet
+// run out.
 func (c *Client) KeepRenewing(ctx context.Context, id string) (Subscription, error) {
 	return c.setCancelAtPeriodEnd(ctx, id, false)
 }
@@ -226,7 +235,7 @@ func (c *Client) setCancelAtPeriodEnd(ctx context.Context, id string, cancel boo
 // where a GET lists subscriptions and a POST creates one.
 func (c *Client) subscription(ctx context.Context, method, id string, form url.Values, idempotencyKey string) (Subscription, error) {
 	if id == "" {
-		return Subscription{}, errors.New("stripe: no subscription id")
+		return Subscription{}, errors.New("billing: no subscription id")
 	}
 	return c.decodeSubscription(ctx, method, "/v1/subscriptions/"+url.PathEscape(id), form, idempotencyKey)
 }

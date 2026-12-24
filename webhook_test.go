@@ -94,10 +94,12 @@ func TestParseWithNoSecretFails(t *testing.T) {
 		"one empty beside a secret": {[]string{"whsec_a", ""}, ""},
 	}
 	for name, tc := range cases {
-		header := fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), sign(tc.key, signedAt, updated))
-		if _, err := (Webhook{Secrets: tc.secrets, Now: now}).Parse([]byte(updated), header); !errors.Is(err, ErrNoSecret) {
-			t.Errorf("%s: err = %v, want ErrNoSecret", name, err)
-		}
+		t.Run(name, func(t *testing.T) {
+			header := fmt.Sprintf("t=%d,v1=%s", signedAt.Unix(), sign(tc.key, signedAt, updated))
+			if _, err := (Webhook{Secrets: tc.secrets, Now: now}).Parse([]byte(updated), header); !errors.Is(err, ErrNoSecret) {
+				t.Errorf("err = %v, want ErrNoSecret", err)
+			}
+		})
 	}
 }
 
@@ -150,9 +152,11 @@ func TestSubscriptionID(t *testing.T) {
 		"not an object":        {Event{Type: "customer.subscription.updated", Object: []byte(`"sub_1"`)}, "", nil},
 	}
 	for name, tc := range cases {
-		id, err := tc.e.SubscriptionID()
-		if id != tc.want || (tc.want == "") != (err != nil) || (tc.err != nil && !errors.Is(err, tc.err)) {
-			t.Errorf("%s: SubscriptionID = %q, %v", name, id, err)
-		}
+		t.Run(name, func(t *testing.T) {
+			id, err := tc.e.SubscriptionID()
+			if id != tc.want || (tc.want == "") != (err != nil) || (tc.err != nil && !errors.Is(err, tc.err)) {
+				t.Errorf("SubscriptionID = %q, %v", id, err)
+			}
+		})
 	}
 }

@@ -32,8 +32,7 @@ func TestRequestFailures(t *testing.T) {
 			name:    "a body that is not JSON",
 			handler: func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "<html>") },
 			check: func(t *testing.T, err error) {
-				var e *Error
-				if err == nil || errors.As(err, &e) || !strings.Contains(err.Error(), "decoding") {
+				if _, ok := errors.AsType[*Error](err); err == nil || ok || !strings.Contains(err.Error(), "decoding") {
 					t.Errorf("err = %v", err)
 				}
 			},
@@ -53,8 +52,7 @@ func TestRequestFailures(t *testing.T) {
 			name:    "an error with no body",
 			handler: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) },
 			check: func(t *testing.T, err error) {
-				var e *Error
-				if !errors.As(err, &e) || e.HTTPStatus != 502 || !Retryable(err) || e.Error() != "stripe: 502: Bad Gateway" {
+				if e, ok := errors.AsType[*Error](err); !ok || e.HTTPStatus != 502 || !Retryable(err) || e.Error() != "billing: stripe 502: Bad Gateway" {
 					t.Errorf("err = %v", err)
 				}
 			},
@@ -63,8 +61,7 @@ func TestRequestFailures(t *testing.T) {
 			name:    "a rate limit",
 			handler: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) },
 			check: func(t *testing.T, err error) {
-				var e *Error
-				if !errors.As(err, &e) || !Retryable(err) {
+				if _, ok := errors.AsType[*Error](err); !ok || !Retryable(err) {
 					t.Errorf("err = %v", err)
 				}
 			},
@@ -73,8 +70,7 @@ func TestRequestFailures(t *testing.T) {
 			name:    "a card declined",
 			handler: stripeError(402, `{"error":{"type":"card_error","code":"card_declined","message":"Your card was declined."}}`),
 			check: func(t *testing.T, err error) {
-				var e *Error
-				if !errors.As(err, &e) || Retryable(err) || e.Code != "card_declined" || e.Type != "card_error" {
+				if e, ok := errors.AsType[*Error](err); !ok || Retryable(err) || e.Code != "card_declined" || e.Type != "card_error" {
 					t.Errorf("err = %v", err)
 				}
 			},
@@ -92,7 +88,7 @@ func TestRequestFailures(t *testing.T) {
 			if tc.client != nil {
 				c = tc.client(base)
 			}
-			_, err := c.GetSubscription(context.Background(), "sub_1")
+			_, err := c.GetSubscription(t.Context(), "sub_1")
 			tc.check(t, err)
 		})
 	}
@@ -108,9 +104,8 @@ func stripeError(status int, body string) http.HandlerFunc {
 func TestAnUnreachableStripeIsAnError(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	srv.Close()
-	_, err := (&Client{APIKey: "sk_test", BaseURL: srv.URL}).GetSubscription(context.Background(), "sub_1")
-	var e *Error
-	if err == nil || errors.As(err, &e) || !strings.HasPrefix(err.Error(), "stripe: GET /v1/subscriptions/sub_1: ") {
+	_, err := (&Client{APIKey: "sk_test", BaseURL: srv.URL}).GetSubscription(t.Context(), "sub_1")
+	if _, ok := errors.AsType[*Error](err); err == nil || ok || !strings.HasPrefix(err.Error(), "billing: GET /v1/subscriptions/sub_1: ") {
 		t.Errorf("err = %v, want a transport error", err)
 	}
 }
@@ -118,7 +113,7 @@ func TestAnUnreachableStripeIsAnError(t *testing.T) {
 func TestACanceledContextStopsTheRequest(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 	t.Cleanup(srv.Close)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err := (&Client{APIKey: "sk_test", BaseURL: srv.URL}).GetSubscription(ctx, "sub_1")
 	if !errors.Is(err, context.Canceled) {
@@ -128,7 +123,7 @@ func TestACanceledContextStopsTheRequest(t *testing.T) {
 
 func TestIDsAreEscapedInThePath(t *testing.T) {
 	c, got := stripeServer(t, 200, oneItem)
-	if _, err := c.GetSubscription(context.Background(), "sub_1/../customers"); err != nil {
+	if _, err := c.GetSubscription(t.Context(), "sub_1/../customers"); err != nil {
 		t.Fatal(err)
 	}
 	if got.path != "/v1/subscriptions/sub_1/../customers" || !strings.Contains(got.rawPath, "%2F") {
@@ -154,7 +149,7 @@ func TestAllInvoicesPagesUntilTheLast(t *testing.T) {
 	c := &Client{APIKey: "sk_test", BaseURL: srv.URL}
 
 	var ids []string
-	for inv, err := range c.AllInvoices(context.Background(), "sub_1") {
+	for inv, err := range c.AllInvoices(t.Context(), "sub_1") {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -165,7 +160,7 @@ func TestAllInvoicesPagesUntilTheLast(t *testing.T) {
 	}
 
 	afters = nil
-	for range c.AllInvoices(context.Background(), "sub_1") {
+	for range c.AllInvoices(t.Context(), "sub_1") {
 		break
 	}
 	if len(afters) != 1 {
@@ -176,7 +171,7 @@ func TestAllInvoicesPagesUntilTheLast(t *testing.T) {
 func TestAllInvoicesEndsOnAnError(t *testing.T) {
 	c, _ := stripeServer(t, 500, `{"error":{"message":"boom"}}`)
 	n := 0
-	for _, err := range c.AllInvoices(context.Background(), "sub_1") {
+	for _, err := range c.AllInvoices(t.Context(), "sub_1") {
 		n++
 		if err == nil {
 			t.Error("no error")
@@ -196,14 +191,14 @@ func TestRetryable(t *testing.T) {
 			w.WriteHeader(status)
 		}))
 		defer srv.Close()
-		_, err := (&Client{APIKey: "sk_test", BaseURL: srv.URL}).GetSubscription(context.Background(), "sub_1")
+		_, err := (&Client{APIKey: "sk_test", BaseURL: srv.URL}).GetSubscription(t.Context(), "sub_1")
 		return err
 	}
 	unreachable := httptest.NewServer(http.NotFoundHandler())
 	unreachable.Close()
-	_, noAnswer := (&Client{APIKey: "sk_test", BaseURL: unreachable.URL}).GetSubscription(context.Background(), "sub_1")
+	_, noAnswer := (&Client{APIKey: "sk_test", BaseURL: unreachable.URL}).GetSubscription(t.Context(), "sub_1")
 
-	canceledCtx, cancel := context.WithCancel(context.Background())
+	canceledCtx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, canceled := (&Client{APIKey: "sk_test", BaseURL: unreachable.URL}).GetSubscription(canceledCtx, "sub_1")
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -214,7 +209,7 @@ func TestRetryable(t *testing.T) {
 	}))
 	defer slow.Close()
 	_, timedOut := (&Client{APIKey: "sk_test", BaseURL: slow.URL, HTTPClient: &http.Client{Timeout: 50 * time.Millisecond}}).
-		GetSubscription(context.Background(), "sub_1")
+		GetSubscription(t.Context(), "sub_1")
 
 	cases := []struct {
 		name string
@@ -243,30 +238,34 @@ func TestRetryable(t *testing.T) {
 	}
 }
 
-func TestIsNotFoundIsOnlyAStripe404(t *testing.T) {
+func TestErrNotFoundIsOnlyAStripe404(t *testing.T) {
 	for _, err := range []error{&Error{HTTPStatus: 500}, errors.New("not found"), nil} {
-		if IsNotFound(err) {
-			t.Errorf("IsNotFound(%v) = true", err)
+		if errors.Is(err, ErrNotFound) {
+			t.Errorf("errors.Is(%v, ErrNotFound) = true", err)
 		}
 	}
-	if !IsNotFound(fmt.Errorf("wrapped: %w", &Error{HTTPStatus: 404})) {
-		t.Error("a wrapped 404 is not found")
+	if !errors.Is(fmt.Errorf("wrapped: %w", &Error{HTTPStatus: 404}), ErrNotFound) {
+		t.Error("a wrapped 404 is not ErrNotFound")
 	}
 }
 
 func TestAnEmptySubscriptionIDIsRefusedBeforeStripeIsAsked(t *testing.T) {
 	c := refusingServer(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	calls := map[string]func() (Subscription, error){
-		"GetSubscription":   func() (Subscription, error) { return c.GetSubscription(ctx, "") },
-		"SetQuantity":       func() (Subscription, error) { return c.SetQuantity(ctx, Subscription{ItemID: "si_1"}, 2, "", "") },
-		"Cancel":            func() (Subscription, error) { return c.Cancel(ctx, "") },
-		"CancelAtPeriodEnd": func() (Subscription, error) { return c.CancelAtPeriodEnd(ctx, "") },
-		"KeepRenewing":      func() (Subscription, error) { return c.KeepRenewing(ctx, "") },
+		"GetSubscription": func() (Subscription, error) { return c.GetSubscription(ctx, "") },
+		"SetQuantity": func() (Subscription, error) {
+			return c.SetQuantity(ctx, Subscription{ItemID: "si_1"}, QuantityParams{Quantity: 2})
+		},
+		"CancelSubscription":            func() (Subscription, error) { return c.CancelSubscription(ctx, "") },
+		"CancelSubscriptionAtPeriodEnd": func() (Subscription, error) { return c.CancelSubscriptionAtPeriodEnd(ctx, "") },
+		"KeepRenewing":                  func() (Subscription, error) { return c.KeepRenewing(ctx, "") },
 	}
 	for name, call := range calls {
-		if _, err := call(); err == nil {
-			t.Errorf("%s with no id succeeded", name)
-		}
+		t.Run(name, func(t *testing.T) {
+			if _, err := call(); err == nil {
+				t.Errorf("%s with no id succeeded", name)
+			}
+		})
 	}
 }

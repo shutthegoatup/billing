@@ -1,7 +1,6 @@
 package billing
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,19 +16,21 @@ import (
 )
 
 func TestStandingGrantsWhileStripeRetries(t *testing.T) {
-	grants := map[Status]bool{
-		StatusActive: true, StatusTrialing: true, StatusPastDue: true,
-		StatusUnpaid: false, StatusIncomplete: false, StatusIncompleteExpired: false,
-		StatusCanceled: false, StatusPaused: false, "a status Stripe adds later": false,
+	grants := map[SubscriptionStatus]bool{
+		SubscriptionActive: true, SubscriptionTrialing: true, SubscriptionPastDue: true,
+		SubscriptionUnpaid: false, SubscriptionIncomplete: false, SubscriptionIncompleteExpired: false,
+		SubscriptionCanceled: false, SubscriptionPaused: false, "a status Stripe adds later": false,
 	}
 	for status, want := range grants {
-		st := Subscription{Status: status}.Standing()
-		if got := st.Allows(entitlement.Write); got != want {
-			t.Errorf("%s: Allows = %v, want %v", status, got, want)
-		}
-		if st.Stage != string(status) {
-			t.Errorf("%s: stage %q", status, st.Stage)
-		}
+		t.Run(string(status), func(t *testing.T) {
+			st := Subscription{Status: status}.Standing()
+			if got := st.Allows(entitlement.Write); got != want {
+				t.Errorf("Allows = %v, want %v", got, want)
+			}
+			if st.Stage != string(status) {
+				t.Errorf("stage %q", st.Stage)
+			}
+		})
 	}
 }
 
@@ -54,7 +55,7 @@ func TestDecodeReadsThePeriodStartEitherSideOfBasil(t *testing.T) {
 			if s.CurrentPeriodEnd.IsZero() || !s.CurrentPeriodEnd.Equal(want) {
 				t.Errorf("CurrentPeriodEnd = %v, want %v", s.CurrentPeriodEnd, want)
 			}
-			if s.Customer != "cus_1" || s.ItemID != "si_1" || s.PriceID != "price_1" || s.Quantity != 7 {
+			if s.CustomerID != "cus_1" || s.ItemID != "si_1" || s.PriceID != "price_1" || s.Quantity != 7 {
 				t.Errorf("decoded %+v", s)
 			}
 		})
@@ -106,7 +107,7 @@ const oneItem = `{"id":"sub_1","customer":"cus_1","status":"active","metadata":{
 func TestCreateSubscription(t *testing.T) {
 	c, got := stripeServer(t, 200, oneItem)
 	trial := time.Unix(1767225600, 0)
-	s, err := c.CreateSubscription(context.Background(), SubscriptionParams{
+	s, err := c.CreateSubscription(t.Context(), SubscriptionParams{
 		Customer: "cus_1", Price: "price_seat", Quantity: 6, TrialEnd: trial,
 		Metadata: map[string]string{"org": "42"}, IdempotencyKey: "sub-ours",
 	})
@@ -135,7 +136,7 @@ func TestCreateSubscription(t *testing.T) {
 
 func TestSetQuantityNamesTheItem(t *testing.T) {
 	c, got := stripeServer(t, 200, oneItem)
-	_, err := c.SetQuantity(context.Background(), Subscription{ID: "sub_1", ItemID: "si_1"}, 6, ProrateNextInvoice, "membership-9:joined")
+	_, err := c.SetQuantity(t.Context(), Subscription{ID: "sub_1", ItemID: "si_1"}, QuantityParams{Quantity: 6, Proration: ProrateNextInvoice, IdempotencyKey: "membership-9:joined"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,6 +148,7 @@ func TestSetQuantityNamesTheItem(t *testing.T) {
 
 // refusingServer is a Stripe that fails the test if it is asked anything.
 func refusingServer(t *testing.T) *Client {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("Stripe was asked %s %s", r.Method, r.URL.Path)
 	}))
@@ -156,7 +158,7 @@ func refusingServer(t *testing.T) *Client {
 
 func TestSetQuantityToOne(t *testing.T) {
 	c, got := stripeServer(t, 200, oneItem)
-	if _, err := c.SetQuantity(context.Background(), Subscription{ID: "sub_1", ItemID: "si_1"}, 1, "", "k"); err != nil {
+	if _, err := c.SetQuantity(t.Context(), Subscription{ID: "sub_1", ItemID: "si_1"}, QuantityParams{Quantity: 1, IdempotencyKey: "k"}); err != nil {
 		t.Fatal(err)
 	}
 	if got.form.Get("items[0][quantity]") != "1" {
@@ -166,23 +168,23 @@ func TestSetQuantityToOne(t *testing.T) {
 
 func TestQuantityBelowOneIsRefusedBeforeStripeIsAsked(t *testing.T) {
 	c := refusingServer(t)
-	if _, err := c.SetQuantity(context.Background(), Subscription{}, 0, ProrateNone, ""); err == nil {
+	if _, err := c.SetQuantity(t.Context(), Subscription{}, QuantityParams{Quantity: 0, Proration: ProrateNone}); err == nil {
 		t.Error("SetQuantity(0) succeeded")
 	}
-	if _, err := c.CreateSubscription(context.Background(), SubscriptionParams{}); err == nil {
+	if _, err := c.CreateSubscription(t.Context(), SubscriptionParams{}); err == nil {
 		t.Error("CreateSubscription with no quantity succeeded")
 	}
 }
 
 func TestCancelAtPeriodEndAndResume(t *testing.T) {
 	c, got := stripeServer(t, 200, oneItem)
-	if _, err := c.CancelAtPeriodEnd(context.Background(), "sub_1"); err != nil {
+	if _, err := c.CancelSubscriptionAtPeriodEnd(t.Context(), "sub_1"); err != nil {
 		t.Fatal(err)
 	}
 	if got.form.Get("cancel_at_period_end") != "true" {
 		t.Errorf("cancel sent %v", got.form)
 	}
-	if _, err := c.KeepRenewing(context.Background(), "sub_1"); err != nil {
+	if _, err := c.KeepRenewing(t.Context(), "sub_1"); err != nil {
 		t.Fatal(err)
 	}
 	if got.form.Get("cancel_at_period_end") != "false" {
@@ -192,18 +194,18 @@ func TestCancelAtPeriodEndAndResume(t *testing.T) {
 
 func TestStripeErrors(t *testing.T) {
 	c, _ := stripeServer(t, 404, `{"error":{"type":"invalid_request_error","code":"resource_missing","message":"No such subscription"}}`)
-	_, err := c.GetSubscription(context.Background(), "sub_gone")
-	var e *Error
-	if !errors.As(err, &e) {
+	_, err := c.GetSubscription(t.Context(), "sub_gone")
+	e, ok := errors.AsType[*Error](err)
+	if !ok {
 		t.Fatalf("err = %v, want *Error", err)
 	}
-	if e.Code != "resource_missing" || e.RequestID != "req_1" || Retryable(err) || !IsNotFound(err) {
+	if e.Code != "resource_missing" || e.RequestID != "req_1" || Retryable(err) || !errors.Is(err, ErrNotFound) {
 		t.Errorf("error %+v", e)
 	}
 
 	c, _ = stripeServer(t, 503, `not json`)
-	_, err = c.GetSubscription(context.Background(), "sub_1")
-	if !errors.As(err, &e) || !Retryable(err) {
+	_, err = c.GetSubscription(t.Context(), "sub_1")
+	if _, ok := errors.AsType[*Error](err); !ok || !Retryable(err) {
 		t.Errorf("a 503 is not temporary: %v", err)
 	}
 }
@@ -211,7 +213,7 @@ func TestStripeErrors(t *testing.T) {
 func TestInvoices(t *testing.T) {
 	c, got := stripeServer(t, 200, `{"has_more":true,"data":[{"id":"in_1","status":"paid","total":2500,
 		"currency":"gbp","hosted_invoice_url":"https://h","created":1767225600}]}`)
-	inv, more, err := c.Invoices(context.Background(), "sub_1", "in_0", 500)
+	inv, more, err := c.Invoices(t.Context(), InvoiceParams{Subscription: "sub_1", After: "in_0", Limit: 500})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,9 +226,19 @@ func TestInvoices(t *testing.T) {
 	}
 }
 
+func TestInvoicesWithNoLimitLeaveItToStripe(t *testing.T) {
+	c, got := stripeServer(t, 200, `{"data":[]}`)
+	if _, _, err := c.Invoices(t.Context(), InvoiceParams{Subscription: "sub_1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, sent := got.form["limit"]; sent {
+		t.Errorf("sent limit=%q", got.form.Get("limit"))
+	}
+}
+
 func TestPortalCardOnly(t *testing.T) {
 	c, got := stripeServer(t, 200, `{"url":"https://billing.stripe.com/p/session"}`)
-	u, err := c.CardUpdateURL(context.Background(), "cus_1", "https://app/billing")
+	u, err := c.CardUpdateURL(t.Context(), "cus_1", "https://app/billing")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +263,7 @@ func TestDecodeAWholeSubscription(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.ID == "" || s.Customer == "" || s.ItemID == "" || s.PriceID == "" || s.Status == "" ||
+	if s.ID == "" || s.CustomerID == "" || s.ItemID == "" || s.PriceID == "" || s.Status == "" ||
 		s.CurrentPeriodEnd.IsZero() || s.Created.IsZero() {
 		t.Errorf("decoded %+v", s)
 	}
@@ -282,7 +294,7 @@ func FuzzDecode(f *testing.F) {
 
 func TestCreateCustomer(t *testing.T) {
 	c, got := stripeServer(t, 200, `{"id":"cus_1"}`)
-	id, err := c.CreateCustomer(context.Background(), CustomerParams{
+	id, err := c.CreateCustomer(t.Context(), CustomerParams{
 		Name: "Studio", Email: "owner@example.com", Metadata: map[string]string{"org": "42"}, IdempotencyKey: "org:42",
 	})
 	if err != nil || id != "cus_1" {
@@ -294,7 +306,7 @@ func TestCreateCustomer(t *testing.T) {
 	}
 
 	c, got = stripeServer(t, 200, `{"id":"cus_2"}`)
-	if _, err := c.CreateCustomer(context.Background(), CustomerParams{Name: "No email"}); err != nil {
+	if _, err := c.CreateCustomer(t.Context(), CustomerParams{Name: "No email"}); err != nil {
 		t.Fatal(err)
 	}
 	if got.form.Has("email") || got.header.Get("Idempotency-Key") != "" {
@@ -302,18 +314,18 @@ func TestCreateCustomer(t *testing.T) {
 	}
 
 	c, _ = stripeServer(t, 400, `{"error":{"message":"bad"}}`)
-	if _, err := c.CreateCustomer(context.Background(), CustomerParams{Name: "x"}); err == nil {
+	if _, err := c.CreateCustomer(t.Context(), CustomerParams{Name: "x"}); err == nil {
 		t.Error("no error")
 	}
 }
 
 func TestCancelNow(t *testing.T) {
 	c, got := stripeServer(t, 200, strings.Replace(oneItem, `"active"`, `"canceled"`, 1))
-	s, err := c.Cancel(context.Background(), "sub_1")
+	s, err := c.CancelSubscription(t.Context(), "sub_1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.method != http.MethodDelete || got.path != "/v1/subscriptions/sub_1" || s.Status != StatusCanceled ||
+	if got.method != http.MethodDelete || got.path != "/v1/subscriptions/sub_1" || s.Status != SubscriptionCanceled ||
 		s.Standing().Allows(entitlement.Read) {
 		t.Errorf("sent %s %s, got %+v", got.method, got.path, s)
 	}
@@ -321,34 +333,36 @@ func TestCancelNow(t *testing.T) {
 
 func TestPortalWithEverything(t *testing.T) {
 	c, got := stripeServer(t, 200, `{"url":"https://billing.stripe.com/p/session"}`)
-	if _, err := c.PortalURL(context.Background(), "cus_1", "https://app/billing"); err != nil {
+	if _, err := c.PortalURL(t.Context(), "cus_1", "https://app/billing"); err != nil {
 		t.Fatal(err)
 	}
 	if got.form.Has("flow_data[type]") || got.form.Get("return_url") != "https://app/billing" {
 		t.Errorf("sent %v", got.form)
 	}
 	c, _ = stripeServer(t, 500, ``)
-	if _, err := c.PortalURL(context.Background(), "cus_1", "https://app/billing"); err == nil {
+	if _, err := c.PortalURL(t.Context(), "cus_1", "https://app/billing"); err == nil {
 		t.Error("no error")
 	}
 }
 
 func TestErrorMessages(t *testing.T) {
 	cases := map[string]*Error{
-		"stripe: 402 card_declined: Your card was declined.": {HTTPStatus: 402, Code: "card_declined", Message: "Your card was declined."},
-		"stripe: 400: bad request":                           {HTTPStatus: 400, Message: "bad request"},
-		"stripe: 404 resource_missing: Not Found":            {HTTPStatus: 404, Code: "resource_missing"},
+		"billing: stripe 402 card_declined: Your card was declined.": {HTTPStatus: 402, Code: "card_declined", Message: "Your card was declined."},
+		"billing: stripe 400: bad request":                           {HTTPStatus: 400, Message: "bad request"},
+		"billing: stripe 404 resource_missing: Not Found":            {HTTPStatus: 404, Code: "resource_missing"},
 	}
 	for want, e := range cases {
-		if got := e.Error(); got != want {
-			t.Errorf("Error() = %q, want %q", got, want)
-		}
+		t.Run(want, func(t *testing.T) {
+			if got := e.Error(); got != want {
+				t.Errorf("Error() = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
 func TestTheZeroProrationIsStripesDefault(t *testing.T) {
 	c, got := stripeServer(t, 200, oneItem)
-	if _, err := c.SetQuantity(context.Background(), Subscription{ID: "sub_1", ItemID: "si_1"}, 6, "", "k"); err != nil {
+	if _, err := c.SetQuantity(t.Context(), Subscription{ID: "sub_1", ItemID: "si_1"}, QuantityParams{Quantity: 6, IdempotencyKey: "k"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, sent := got.form["proration_behavior"]; sent {
@@ -360,10 +374,10 @@ func TestMetadataKeysWithBracketsAreRefused(t *testing.T) {
 	c := refusingServer(t)
 	for _, key := range []string{"org]", "a[b", ""} {
 		md := map[string]string{key: "1"}
-		if _, err := c.CreateCustomer(context.Background(), CustomerParams{Name: "x", Metadata: md}); err == nil {
+		if _, err := c.CreateCustomer(t.Context(), CustomerParams{Name: "x", Metadata: md}); err == nil {
 			t.Errorf("CreateCustomer with metadata key %q succeeded", key)
 		}
-		if _, err := c.CreateSubscription(context.Background(), SubscriptionParams{Quantity: 1, Metadata: md}); err == nil {
+		if _, err := c.CreateSubscription(t.Context(), SubscriptionParams{Quantity: 1, Metadata: md}); err == nil {
 			t.Errorf("CreateSubscription with metadata key %q succeeded", key)
 		}
 	}
