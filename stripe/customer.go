@@ -133,6 +133,9 @@ type Invoice struct {
 	HostedURL string
 	PDFURL    string
 	Created   time.Time
+	// Due is when it was owed: its due date for a customer who pays invoices themselves, and
+	// otherwise when Stripe finalised it and first tried to charge it. Zero for a draft.
+	Due time.Time
 	// PeriodStart and PeriodEnd are when items could be added to the invoice, as Stripe
 	// has them, not the service it bills for: for a subscription's invoice that is the
 	// period before. The service period is on the invoice's lines.
@@ -140,11 +143,50 @@ type Invoice struct {
 	PeriodEnd   time.Time
 }
 
+type stripeInvoice struct {
+	ID                string        `json:"id"`
+	Status            InvoiceStatus `json:"status"`
+	Total             int64         `json:"total"`
+	Currency          string        `json:"currency"`
+	HostedURL         string        `json:"hosted_invoice_url"`
+	PDF               string        `json:"invoice_pdf"`
+	Created           int64         `json:"created"`
+	DueDate           int64         `json:"due_date"`
+	StatusTransitions struct {
+		FinalizedAt int64 `json:"finalized_at"`
+	} `json:"status_transitions"`
+	PeriodStart int64 `json:"period_start"`
+	PeriodEnd   int64 `json:"period_end"`
+}
+
+func (inv stripeInvoice) decode() Invoice {
+	due := inv.DueDate
+	if due == 0 {
+		due = inv.StatusTransitions.FinalizedAt
+	}
+	return Invoice{
+		ID:          inv.ID,
+		Status:      inv.Status,
+		Amount:      inv.Total,
+		Currency:    strings.ToUpper(inv.Currency),
+		HostedURL:   inv.HostedURL,
+		PDFURL:      inv.PDF,
+		Created:     unixTime(inv.Created),
+		Due:         unixTime(due),
+		PeriodStart: unixTime(inv.PeriodStart),
+		PeriodEnd:   unixTime(inv.PeriodEnd),
+	}
+}
+
 const maxPage = 100
 
-// InvoiceParams is the page of a subscription's invoices [Client.Invoices] asks for.
+// InvoiceParams is the page of invoices [Client.Invoices] asks for: a subscription's, a
+// customer's, or a customer's for one subscription.
 type InvoiceParams struct {
 	SubscriptionID string
+	CustomerID     string
+	// Status, if set, lists only invoices with it.
+	Status InvoiceStatus
 	// After is the id of the invoice the previous page ended on, or empty for the first.
 	After string
 	// Limit is how many to return: zero leaves it to Stripe's default, 10, and more than
@@ -152,14 +194,22 @@ type InvoiceParams struct {
 	Limit int
 }
 
-// Invoices returns a page of a subscription's invoices, newest first, and whether more
-// follow.
+// Invoices returns a page of invoices, newest first, and whether more follow.
 func (c *Client) Invoices(ctx context.Context, p InvoiceParams) (invoices []Invoice, more bool, err error) {
-	// Without it Stripe lists every customer's invoices.
-	if p.SubscriptionID == "" {
-		return nil, false, errors.New("stripe: no subscription id")
+	// Without either Stripe lists every customer's invoices.
+	if p.SubscriptionID == "" && p.CustomerID == "" {
+		return nil, false, errors.New("stripe: no subscription or customer id")
 	}
-	form := url.Values{"subscription": {p.SubscriptionID}}
+	form := url.Values{}
+	if p.SubscriptionID != "" {
+		form.Set("subscription", p.SubscriptionID)
+	}
+	if p.CustomerID != "" {
+		form.Set("customer", p.CustomerID)
+	}
+	if p.Status != "" {
+		form.Set("status", string(p.Status))
+	}
 	if p.Limit > 0 {
 		form.Set("limit", strconv.Itoa(min(p.Limit, maxPage)))
 	}
@@ -167,37 +217,76 @@ func (c *Client) Invoices(ctx context.Context, p InvoiceParams) (invoices []Invo
 		form.Set("starting_after", p.After)
 	}
 	var page struct {
-		HasMore bool `json:"has_more"`
-		Data    []struct {
-			ID          string        `json:"id"`
-			Status      InvoiceStatus `json:"status"`
-			Total       int64         `json:"total"`
-			Currency    string        `json:"currency"`
-			HostedURL   string        `json:"hosted_invoice_url"`
-			PDF         string        `json:"invoice_pdf"`
-			Created     int64         `json:"created"`
-			PeriodStart int64         `json:"period_start"`
-			PeriodEnd   int64         `json:"period_end"`
-		} `json:"data"`
+		HasMore bool            `json:"has_more"`
+		Data    []stripeInvoice `json:"data"`
 	}
 	if err := c.do(ctx, call{method: http.MethodGet, path: "/v1/invoices", form: form}, &page); err != nil {
 		return nil, false, err
 	}
 	out := make([]Invoice, 0, len(page.Data))
 	for _, inv := range page.Data {
-		out = append(out, Invoice{
-			ID:          inv.ID,
-			Status:      inv.Status,
-			Amount:      inv.Total,
-			Currency:    strings.ToUpper(inv.Currency),
-			HostedURL:   inv.HostedURL,
-			PDFURL:      inv.PDF,
-			Created:     unixTime(inv.Created),
-			PeriodStart: unixTime(inv.PeriodStart),
-			PeriodEnd:   unixTime(inv.PeriodEnd),
-		})
+		out = append(out, inv.decode())
 	}
 	return out, page.HasMore, nil
+}
+
+// UnpaidSince returns when the oldest invoice a customer still owes was due, or zero when
+// it owes nothing. That is what an [entitlement.Policy] measures from, so access is decided
+// by the host's policy for that customer, not by Stripe's subscription status, and a
+// customer who pays by invoice, by card or outside Stripe ([Client.MarkPaidOutOfBand]) is
+// held to the same rule. Store it for the customer on every invoice event
+// ([Event.CustomerID]), and read the stored value at request time.
+//
+// An invoice marked uncollectible is still owed: it is written off in the accounts, but the
+// customer has not paid it. A void invoice is not owed.
+func (c *Client) UnpaidSince(ctx context.Context, customerID string) (time.Time, error) {
+	if customerID == "" {
+		return time.Time{}, errors.New("stripe: no customer id")
+	}
+	var oldest time.Time
+	for _, status := range []InvoiceStatus{InvoiceOpen, InvoiceUncollectible} {
+		after := ""
+		for {
+			page, more, err := c.Invoices(ctx, InvoiceParams{CustomerID: customerID, Status: status, After: after, Limit: maxPage})
+			if err != nil {
+				return time.Time{}, err
+			}
+			for _, inv := range page {
+				if !inv.Due.IsZero() && (oldest.IsZero() || inv.Due.Before(oldest)) {
+					oldest = inv.Due
+				}
+			}
+			if !more || len(page) == 0 {
+				break
+			}
+			after = page[len(page)-1].ID
+		}
+	}
+	return oldest, nil
+}
+
+// PaidOutOfBandParams is the invoice [Client.MarkPaidOutOfBand] records as paid.
+type PaidOutOfBandParams struct {
+	InvoiceID string
+	// IdempotencyKey should name the host's record of the payment, such as the CRM's entry
+	// for the cash or the transfer, so a retry is the same request.
+	IdempotencyKey string
+}
+
+// MarkPaidOutOfBand records an invoice as paid outside Stripe, such as in cash, by cheque or
+// by bank transfer. Stripe charges nothing, stops asking for it, and moves the subscription
+// on as if it had been paid.
+func (c *Client) MarkPaidOutOfBand(ctx context.Context, p PaidOutOfBandParams) (Invoice, error) {
+	if p.InvoiceID == "" {
+		return Invoice{}, errors.New("stripe: no invoice id")
+	}
+	form := url.Values{"paid_out_of_band": {"true"}}
+	var out stripeInvoice
+	r := call{method: http.MethodPost, path: "/v1/invoices/" + url.PathEscape(p.InvoiceID) + "/pay", form: form, idempotencyKey: p.IdempotencyKey}
+	if err := c.do(ctx, r, &out); err != nil {
+		return Invoice{}, err
+	}
+	return out.decode(), nil
 }
 
 // AllInvoices returns every invoice of a subscription, newest first, fetched a page at a

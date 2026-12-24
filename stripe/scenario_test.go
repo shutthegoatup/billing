@@ -33,6 +33,8 @@ type fakeStripe struct {
 	ids int
 	// subs is each subscription as Stripe holds it: its JSON object.
 	subs map[string]map[string]any
+	// invoices is each invoice as Stripe holds it, in the order Stripe made them.
+	invoices []map[string]any
 	// replays is the response each idempotency key got.
 	replays map[string][]byte
 }
@@ -86,6 +88,23 @@ func (f *fakeStripe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}}},
 		}
 		out = f.subs[id]
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/invoices":
+		var page []map[string]any
+		for _, inv := range slices.Backward(f.invoices) {
+			if inv["customer"] == r.Form.Get("customer") && inv["status"] == r.Form.Get("status") {
+				page = append(page, inv)
+			}
+		}
+		out = map[string]any{"has_more": false, "data": page}
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/invoices/") && strings.HasSuffix(r.URL.Path, "/pay"):
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/invoices/"), "/pay")
+		i := slices.IndexFunc(f.invoices, func(inv map[string]any) bool { return inv["id"] == id })
+		if i < 0 || r.PostForm.Get("paid_out_of_band") != "true" {
+			http.NotFound(w, r)
+			return
+		}
+		f.invoices[i]["status"] = "paid"
+		out = f.invoices[i]
 	case strings.HasPrefix(r.URL.Path, "/v1/subscriptions/"):
 		sub, ok := f.subs[strings.TrimPrefix(r.URL.Path, "/v1/subscriptions/")]
 		if !ok {
@@ -151,6 +170,19 @@ func (f *fakeStripe) event(id, status string, renews bool) delivery {
 	if from := sub["status"].(string); from != status && !slices.Contains(stripeMoves[from], status) {
 		f.t.Fatalf("Stripe never moves a subscription from %s to %s", from, status)
 	}
+	switch {
+	case status == "past_due" && sub["status"] != "past_due":
+		f.invoices = append(f.invoices, map[string]any{
+			"id": f.id("in"), "object": "invoice", "customer": sub["customer"], "status": "open",
+			"status_transitions": map[string]any{"finalized_at": f.now.Unix()},
+		})
+	case status == "active":
+		for _, inv := range f.invoices {
+			if inv["customer"] == sub["customer"] && inv["status"] == "open" {
+				inv["status"] = "paid"
+			}
+		}
+	}
 	sub["status"] = status
 	if renews {
 		f.item(sub)["current_period_end"] = f.now.AddDate(0, 1, 0).Unix()
@@ -179,18 +211,33 @@ func (f *fakeStripe) clock() time.Time {
 }
 
 // host is a product, as the package asks one to be: each event is a poke, and what it
-// stores is the subscription as Stripe has it now.
+// stores is the subscription as Stripe has it now and when its customer started owing.
+// What being behind on paying blocks is the host's policy for that customer, not Stripe's.
 type host struct {
 	client *stripe.Client
 	hook   stripe.Webhook
+	now    func() time.Time
 	latest map[string]stripe.Subscription
+	unpaid map[string]time.Time
+	// terms is a customer's own policy, such as an enterprise customer's longer one.
+	terms   map[string]entitlement.Policy
+	waivers map[string][]entitlement.Waiver
+}
+
+var readOnlyAfterAWeek = entitlement.Policy{
+	{Name: "grace"},
+	{Name: "read_only", After: 7 * 24 * time.Hour, Block: entitlement.BlockChanges},
 }
 
 func newHost(f *fakeStripe, c *stripe.Client) *host {
 	return &host{
-		client: c,
-		hook:   stripe.Webhook{Secrets: []string{secret}, Now: f.clock},
-		latest: map[string]stripe.Subscription{},
+		client:  c,
+		hook:    stripe.Webhook{Secrets: []string{secret}, Now: f.clock},
+		now:     f.clock,
+		latest:  map[string]stripe.Subscription{},
+		unpaid:  map[string]time.Time{},
+		terms:   map[string]entitlement.Policy{},
+		waivers: map[string][]entitlement.Waiver{},
 	}
 }
 
@@ -204,7 +251,11 @@ func (h *host) handle(d delivery) (int, error) {
 	if err != nil {
 		return http.StatusInternalServerError, err
 	}
-	h.latest[sub.ID] = sub
+	since, err := h.client.UnpaidSince(context.Background(), sub.CustomerID)
+	if err != nil {
+		return http.StatusInternalServerError, err
+	}
+	h.latest[sub.ID], h.unpaid[sub.CustomerID] = sub, since
 	return http.StatusOK, nil
 }
 
@@ -216,7 +267,16 @@ func (h *host) receive(t *testing.T, d delivery) {
 }
 
 func (h *host) createProject(subscription string) error {
-	return h.latest[subscription].Standing().Check(entitlement.Write)
+	sub := h.latest[subscription]
+	if !sub.Live() {
+		return entitlement.Standing{Stage: string(sub.Status), Block: entitlement.BlockPlan}.Check(entitlement.Write)
+	}
+	policy, ok := h.terms[sub.CustomerID]
+	if !ok {
+		policy = readOnlyAfterAWeek
+	}
+	now := h.now()
+	return policy.At(h.unpaid[sub.CustomerID], now).Waive(now, h.waivers[sub.CustomerID]...).Check(entitlement.Write)
 }
 
 func TestASeatSubscriptionsLife(t *testing.T) {
@@ -248,24 +308,26 @@ func TestASeatSubscriptionsLife(t *testing.T) {
 		advance time.Duration
 		status  string
 		renews  bool
-		allowed bool
+		// refused is the stage that refuses a new project, or empty if one is allowed.
+		refused string
 	}{
-		{"trialing", 0, "trialing", false, true},
-		{"the trial converts", 14 * 24 * time.Hour, "active", true, true},
-		{"the renewal is declined", 31 * 24 * time.Hour, "past_due", true, true},
-		{"the retries run out", 14 * 24 * time.Hour, "unpaid", false, false},
-		{"they pay", 2 * 24 * time.Hour, "active", false, true},
+		{"trialing", 0, "trialing", false, ""},
+		{"the trial converts", 14 * 24 * time.Hour, "active", true, ""},
+		{"the renewal is declined", 31 * 24 * time.Hour, "past_due", true, ""},
+		{"a week behind", 7 * 24 * time.Hour, "past_due", false, "read_only"},
+		{"the retries run out", 7 * 24 * time.Hour, "unpaid", false, "read_only"},
+		{"they pay", 2 * 24 * time.Hour, "active", false, ""},
 	}
 	for _, step := range steps {
 		fake.advance(step.advance)
 		h.receive(t, fake.event(sub.ID, step.status, step.renews))
 		err := h.createProject(sub.ID)
-		if allowed := err == nil; allowed != step.allowed {
+		if allowed := err == nil; allowed != (step.refused == "") {
 			t.Fatalf("%s: creating a project allowed = %v (%v)", step.name, allowed, err)
 		}
 		if err != nil {
 			d, ok := errors.AsType[*entitlement.Denial](err)
-			if !ok || d.Reason != entitlement.ReasonStanding || d.Stage != step.status {
+			if !ok || d.Reason != entitlement.ReasonStanding || d.Stage != step.refused {
 				t.Fatalf("%s: denial %+v", step.name, d)
 			}
 		}
@@ -451,5 +513,65 @@ func TestASubscriptionGivenASecondPriceStillLosesItsAccess(t *testing.T) {
 	h.receive(t, f.event(sub.ID, "canceled", false))
 	if err := h.createProject(sub.ID); err == nil {
 		t.Errorf("stored %+v: a canceled subscription with two prices still grants", h.latest[sub.ID])
+	}
+}
+
+// Being behind on paying is the host's to judge, by its terms for each customer: Stripe
+// running out of retries does not cut off a customer on longer terms or one given a waiver,
+// and a payment made outside Stripe ends it as one through Stripe does.
+func TestBeingBehindOnPayingIsTheHostsTermsNotStripes(t *testing.T) {
+	ctx := t.Context()
+	day := 24 * time.Hour
+	fake, c := newFakeStripe(t, time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
+	h := newHost(fake, c)
+	subscribe := func(customer string) string {
+		t.Helper()
+		sub, err := c.CreateSubscription(ctx, stripe.SubscriptionParams{CustomerID: customer, PriceID: "price_seat", Quantity: 6})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sub.ID
+	}
+	studio, enterprise, waived := subscribe("cus_studio"), subscribe("cus_enterprise"), subscribe("cus_waived")
+	h.terms["cus_enterprise"] = entitlement.Policy{
+		{Name: "grace"},
+		{Name: "read_only", After: 60 * day, Block: entitlement.BlockChanges},
+	}
+
+	for _, sub := range []string{studio, enterprise, waived} {
+		h.receive(t, fake.event(sub, "past_due", true))
+	}
+	fake.advance(21 * day)
+	h.waivers["cus_waived"] = []entitlement.Waiver{{Lifts: entitlement.BlockChanges, Until: fake.clock().Add(10 * day)}}
+	for _, sub := range []string{studio, enterprise, waived} {
+		h.receive(t, fake.event(sub, "unpaid", false))
+	}
+
+	if err := h.createProject(studio); err == nil {
+		t.Error("three weeks behind on the usual terms, still creating projects")
+	}
+	if err := h.createProject(enterprise); err != nil {
+		t.Errorf("three weeks into sixty-day terms: %v", err)
+	}
+	if err := h.createProject(waived); err != nil {
+		t.Errorf("behind, with a waiver: %v", err)
+	}
+
+	owed, _, err := c.Invoices(ctx, stripe.InvoiceParams{CustomerID: "cus_studio", Status: stripe.InvoiceOpen})
+	if err != nil || len(owed) != 1 {
+		t.Fatalf("the studio's open invoices: %+v, %v", owed, err)
+	}
+	if !owed[0].Due.Equal(fake.clock().Add(-21 * day)) {
+		t.Errorf("owed since %v, want when the renewal was declined", owed[0].Due)
+	}
+	if _, err := c.MarkPaidOutOfBand(ctx, stripe.PaidOutOfBandParams{InvoiceID: owed[0].ID, IdempotencyKey: "cash:1"}); err != nil {
+		t.Fatal(err)
+	}
+	h.receive(t, fake.event(studio, "active", false))
+	if err := h.createProject(studio); err != nil {
+		t.Errorf("paid in cash: %v", err)
+	}
+	if !h.unpaid["cus_studio"].IsZero() {
+		t.Errorf("paid in cash, still unpaid since %v", h.unpaid["cus_studio"])
 	}
 }

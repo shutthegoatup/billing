@@ -70,19 +70,44 @@ if e.IsSubscription() {
 	if err != nil { /* 500: Stripe sends it again */ }
 	// Store sub against sub.Metadata["org"].
 }
+if strings.HasPrefix(e.Type, "invoice.") || e.IsSubscription() {
+	customer, err := e.CustomerID()
+	if err != nil { /* 400 */ }
+	since, err := c.UnpaidSince(ctx, customer)
+	if err != nil { /* 500 */ }
+	// Store since against the customer: when the oldest invoice it owes was due.
+}
 if e.Type == "customer.updated" {
 	cus, err := c.RefreshCustomer(ctx, e)
 	if err != nil { /* 500 */ }
-	// Store cus.HasPaymentMethod() against the customer: a seat past the free ones is
-	// added only with a card to charge it to.
+	// Store cus.HasPaymentMethod(), to ask an owner for a card before an invoice fails.
 }
 ```
 
+Getting paid and access are separate. Stripe collects: it invoices, retries a card, and
+chases an invoice past its due date. Its subscription status says how that is going. What
+a customer may do while behind on paying is the host's decision, by its terms for that
+customer, so a request is checked against what was stored:
+
+```go
+if !sub.Live() { // canceled, paused, or its first payment expired: no plan
+	return entitlement.Standing{Stage: string(sub.Status), Block: entitlement.BlockPlan}.Check(access)
+}
+st := org.Terms.At(org.UnpaidSince, now).Waive(now, org.Waivers...)
+return st.Check(access) // nil, or an *entitlement.Denial
+```
+
+`org.Terms` is an `entitlement.Policy`. It is usually the product's default, but it can be
+longer for a customer on sixty-day terms, or empty for one that is never cut off. A
+waiver from the CRM keeps a customer working while a renewal is agreed. A customer who
+pays in cash, by cheque or by bank transfer is recorded with `MarkPaidOutOfBand`, and
+Stripe then treats the invoice as paid. Set Stripe to leave a subscription past due when
+its retries run out ("Manage failed payments"), so that Stripe never ends a customer on its
+own schedule.
+
 A seat added mid-period is charged with the next invoice (`ProrateNextInvoice`), not as a
-payment of its own, whose card fee could be most of a prorated seat. Two things keep it
-from going unpaid. The host adds a paid seat only while the customer has a card on file.
-If that invoice then fails, the subscription's `Standing` blocks what the host gates on
-it, once Stripe's retries run out.
+payment of its own, whose card fee could be most of a prorated seat. If that invoice is
+not paid, the host's terms decide what follows.
 
 `stripe.Retryable(err)` says whether a failed call may be made again, unchanged, and done
 only once: it follows Stripe's `Stripe-Should-Retry` header, and never says yes to a change
@@ -97,15 +122,18 @@ event carries, for logging what it said.
 Stripe owns the status, and moves it like this ([Subscription
 statuses](https://docs.stripe.com/billing/subscriptions/overview)):
 
-| From | To | `Standing` |
+| From | To | `Live` |
 | --- | --- | --- |
-| `incomplete` | `active`, `incomplete_expired` | plan blocked |
-| `trialing` | `active`, `past_due`, `canceled`, `paused` | nothing blocked |
-| `active` | `past_due`, `canceled` | nothing blocked |
-| `past_due` | `active`, `unpaid`, `canceled` | nothing blocked, while Stripe retries |
-| `unpaid` | `active`, `canceled` | plan blocked |
-| `paused` | `active`, `canceled` | plan blocked |
-| `canceled`, `incomplete_expired` | — | plan blocked |
+| `incomplete` | `active`, `incomplete_expired` | yes, owing its first invoice |
+| `trialing` | `active`, `past_due`, `canceled`, `paused` | yes |
+| `active` | `past_due`, `canceled` | yes |
+| `past_due` | `active`, `unpaid`, `canceled` | yes, owing |
+| `unpaid` | `active`, `canceled` | yes, owing |
+| `paused` | `active`, `canceled` | no |
+| `canceled`, `incomplete_expired` | — | no |
+
+`Subscription.Standing`, which read access from the status, is deprecated: it cut a
+customer off on Stripe's retry schedule.
 
 The host does not check moves: whatever Stripe says it is, it is.
 
@@ -154,13 +182,13 @@ Each product keeps what its plans include. What it shares is how billing's state
 the access check, and how a refusal looks.
 
 ```go
-// From Stripe, or for a tenant invoiced by hand, from stages after the due date.
-st := sub.Standing()
-st = entitlement.Policy{
+// From when the tenant's oldest unpaid invoice was due: stripe.Client.UnpaidSince, or the
+// host's own record for a tenant invoiced by hand.
+st := entitlement.Policy{
 	{Name: "grace"},
 	{Name: "read_only", After: 7 * day, Block: entitlement.BlockChanges},
 	{Name: "locked", After: 37 * day, Block: entitlement.BlockChanges | entitlement.BlockPlan},
-}.At(studio.RenewalDue, time.Now())
+}.At(studio.UnpaidSince, time.Now())
 
 access := entitlement.Write
 if r.Method == http.MethodGet {

@@ -15,7 +15,7 @@ import (
 
 // SubscriptionStatus is a Stripe subscription's status. Stripe moves it, as
 // https://docs.stripe.com/billing/subscriptions/overview#subscription-statuses describes,
-// and [Subscription.Standing] says what each allows.
+// and [Subscription.Live] says whether each is a plan still in force.
 type SubscriptionStatus string
 
 // The statuses a subscription can have.
@@ -48,12 +48,32 @@ type Subscription struct {
 	Created           time.Time
 }
 
+// Live reports whether the subscription is a contract still in force, paid up or not: a
+// trial, or a subscription that is active, past due, unpaid or whose first payment has not
+// cleared yet. One canceled, paused or whose first payment expired is not. Whether a live
+// subscription's tenant is behind on paying is a separate question, which
+// [Client.UnpaidSince] and the host's [entitlement.Policy] answer.
+func (s Subscription) Live() bool {
+	switch s.Status {
+	case SubscriptionTrialing, SubscriptionActive, SubscriptionPastDue, SubscriptionUnpaid, SubscriptionIncomplete:
+		return true
+	default:
+		return false
+	}
+}
+
 // Standing returns what the subscription's status blocks, named by the status. A trial and a
 // paid-up subscription block nothing, and nor does one whose renewal failed (past_due)
 // while Stripe retries the payment: the retry schedule is the grace period. Configure
 // Stripe to cancel the subscription or mark it unpaid when the retries run out, or
 // past_due lasts for ever. Every other status, including one whose first payment never
 // cleared, blocks the plan.
+//
+// Deprecated: a subscription's status is how Stripe's collection is going, not what the
+// tenant may do, and taking one for the other cuts a customer off on Stripe's retry
+// schedule rather than the host's terms for it. Use [Subscription.Live] for whether there
+// is a plan, and an [entitlement.Policy] measured from [Client.UnpaidSince] for what being
+// behind on paying blocks.
 func (s Subscription) Standing() entitlement.Standing {
 	switch s.Status {
 	case SubscriptionActive, SubscriptionTrialing, SubscriptionPastDue:
@@ -200,9 +220,8 @@ func (c *Client) GetSubscription(ctx context.Context, id string) (Subscription, 
 // Proration is how Stripe charges for a change part-way through a period. The zero value
 // leaves it to Stripe's default, [ProrateNextInvoice], which suits seats: each seat added
 // mid-period is charged with the next invoice, not as a payment of its own whose card fee
-// may be most of it. What stops a seat going unpaid is a card on file before it is added
-// ([Customer.HasPaymentMethod]) and the subscription's [Subscription.Standing] if the
-// invoice then fails.
+// may be most of it. If the invoice is not paid, the host's terms for a customer behind on
+// paying, measured from [Client.UnpaidSince], decide what follows.
 type Proration string
 
 const (

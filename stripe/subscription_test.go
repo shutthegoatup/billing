@@ -254,9 +254,37 @@ func TestInvoices(t *testing.T) {
 	}
 }
 
-func TestInvoicesNeedASubscription(t *testing.T) {
-	if _, _, err := refusingServer(t).Invoices(t.Context(), InvoiceParams{}); err == nil {
-		t.Error("listed invoices with no subscription, which Stripe answers with every customer's")
+func TestInvoicesNeedASubscriptionOrACustomer(t *testing.T) {
+	if _, _, err := refusingServer(t).Invoices(t.Context(), InvoiceParams{Status: InvoiceOpen}); err == nil {
+		t.Error("listed invoices with no subscription or customer, which Stripe answers with every customer's")
+	}
+}
+
+func TestInvoicesOfACustomerByStatus(t *testing.T) {
+	c, got := stripeServer(t, 200, `{"data":[{"id":"in_1","status":"open","due_date":1767225600,
+		"status_transitions":{"finalized_at":1764547200}}]}`)
+	inv, _, err := c.Invoices(t.Context(), InvoiceParams{CustomerID: "cus_1", Status: InvoiceOpen})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.form.Get("customer") != "cus_1" || got.form.Get("status") != "open" || got.form.Has("subscription") {
+		t.Errorf("sent %v", got.form)
+	}
+	if len(inv) != 1 || !inv[0].Due.Equal(time.Unix(1767225600, 0)) {
+		t.Errorf("returned %+v: an invoice's due date is when it is owed", inv)
+	}
+}
+
+func TestLive(t *testing.T) {
+	live := map[SubscriptionStatus]bool{
+		SubscriptionActive: true, SubscriptionTrialing: true, SubscriptionPastDue: true,
+		SubscriptionUnpaid: true, SubscriptionIncomplete: true, SubscriptionIncompleteExpired: false,
+		SubscriptionCanceled: false, SubscriptionPaused: false, "a status Stripe adds later": false,
+	}
+	for status, want := range live {
+		if got := (Subscription{Status: status}).Live(); got != want {
+			t.Errorf("%s: Live = %v, want %v", status, got, want)
+		}
 	}
 }
 
