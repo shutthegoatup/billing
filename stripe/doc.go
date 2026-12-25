@@ -38,9 +38,17 @@
 // then checked against what was stored:
 //
 //	if !sub.Live() {
-//		return entitlement.Standing{Stage: string(sub.Status), Block: entitlement.BlockPlan}.Check(access)
+//		return entitlement.Standing{Stage: string(sub.Status), Block: entitlement.BlockEntitlement}.Check(access)
 //	}
 //	return org.Terms.At(org.UnpaidSince, now).Waive(now, org.Waivers...).Check(access)
+//
+// Only an open invoice is owed: marking one uncollectible forgives it, so Stripe must leave
+// an invoice past due when its retries run out, never mark it uncollectible.
+//
+// A standing that has [entitlement.BlockBilling] stops charges accruing: on each change of
+// standing, and at its Next, the host compares [Subscription.CollectionPause] with what the
+// standing wants and calls [Client.SetCollectionPaused] when they differ. Nothing does it
+// automatically.
 //
 // A tenant that pays outside Stripe, in cash or by bank transfer, is recorded with
 // [Client.MarkPaidOutOfBand].

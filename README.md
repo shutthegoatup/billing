@@ -11,6 +11,7 @@ Charging for a product, for Go, in three packages:
   - The customer portal, or only its card-update flow, and whether a customer has a card
     on file.
   - A subscription's invoices, a page at a time.
+  - Pausing collection while a tenant's standing blocks billing, so nothing accrues.
   - Webhooks: signature checks, a five-minute window against replays, and rolled secrets,
     and subscription events read whichever side of Stripe's 2025-03-31.basil change the
     endpoint is on.
@@ -19,9 +20,10 @@ Charging for a product, for Go, in three packages:
   host runs the billing engine itself. A first payment that stores the card, renewals
   charged to it without the shopper, refunds, stored cards, and verified notifications.
   Nothing in it has been run against Adyen yet, only against its API specification.
-- `entitlement`: what a tenant's billing blocks now (nothing, changes, or the plan), from a
-  Stripe subscription or from stages after an unpaid due date; and one 402 problem for every
-  request refused because of the plan, its standing or a limit. It knows no provider.
+- `entitlement`: what a tenant's billing blocks now, in Kill Bill's terms (writes, the
+  entitlement, billing changes, billing itself), from stages after an unpaid due date; and
+  one 402 problem for every request refused because of the plan, its standing or a limit.
+  It knows no provider.
 
 No dependencies beyond the standard library. What a subscription buys — plans, tiers,
 limits, seats — and where it is stored stay in the product. The packages keep nothing.
@@ -91,7 +93,7 @@ customer, so a request is checked against what was stored:
 
 ```go
 if !sub.Live() { // canceled, paused, or its first payment expired: no plan
-	return entitlement.Standing{Stage: string(sub.Status), Block: entitlement.BlockPlan}.Check(access)
+	return entitlement.Standing{Stage: string(sub.Status), Block: entitlement.BlockEntitlement}.Check(access)
 }
 st := org.Terms.At(org.UnpaidSince, now).Waive(now, org.Waivers...)
 return st.Check(access) // nil, or an *entitlement.Denial
@@ -101,9 +103,35 @@ return st.Check(access) // nil, or an *entitlement.Denial
 longer for a customer on sixty-day terms, or empty for one that is never cut off. A
 waiver from the CRM keeps a customer working while a renewal is agreed. A customer who
 pays in cash, by cheque or by bank transfer is recorded with `MarkPaidOutOfBand`, and
-Stripe then treats the invoice as paid. Set Stripe to leave a subscription past due when
-its retries run out ("Manage failed payments"), so that Stripe never ends a customer on its
-own schedule.
+Stripe then treats the invoice as paid.
+
+In Stripe's "Manage failed payments for subscriptions", for when all retries for a payment
+fail, set:
+
+- the subscription status to leave the subscription past due, so that Stripe never ends a
+  customer on its own schedule;
+- the invoice status to leave the invoice past due, never to mark it uncollectible.
+  `UnpaidSince` counts only open invoices: marking one uncollectible is how a host forgives
+  a debt, as Kill Bill's write-off is, so Stripe doing it would forgive it silently and lift
+  the lock.
+
+A stage with `entitlement.BlockBilling`, such as a lock, stops charges accruing while it
+lasts (Kill Bill's blockBilling). Nothing does that automatically: on each change of
+standing, and in the job at `Standing.Next`, the host compares what it stored with what the
+standing wants, and pauses or resumes collection:
+
+```go
+hold := st.Blocks(entitlement.BlockBilling)
+if hold != (sub.CollectionPause == stripe.PauseVoid) {
+	sub, err = c.SetCollectionPaused(ctx, sub.ID, stripe.CollectionParams{
+		Paused: hold, IdempotencyKey: fmt.Sprintf("collection:%s:%t", job.ID, hold),
+	})
+}
+```
+
+While paused, each invoice the subscription raises is voided and its status stays as it
+was. The invoice from before the pause stays open, Stripe keeps retrying it, and paying it
+is what ends the lock; the host then resumes collection.
 
 A seat added mid-period is charged with the next invoice (`ProrateNextInvoice`), not as a
 payment of its own, whose card fee could be most of a prorated seat. If that invoice is
@@ -185,13 +213,17 @@ the access check, and how a refusal looks.
 // From when the tenant's oldest unpaid invoice was due: stripe.Client.UnpaidSince, or the
 // host's own record for a tenant invoiced by hand.
 st := entitlement.Policy{
-	{Name: "grace"},
-	{Name: "read_only", After: 7 * day, Block: entitlement.BlockChanges},
-	{Name: "locked", After: 37 * day, Block: entitlement.BlockChanges | entitlement.BlockPlan},
+	{Name: entitlement.StageGrace},
+	{Name: entitlement.StageReadOnly, After: 7 * day, Block: entitlement.BlockWrites | entitlement.BlockChange},
+	{Name: entitlement.StageLocked, After: 37 * day, Block: entitlement.BlockWrites | entitlement.BlockChange |
+		entitlement.BlockEntitlement | entitlement.BlockBilling},
 }.At(studio.UnpaidSince, time.Now())
 
 access := entitlement.Write
-if r.Method == http.MethodGet {
+switch {
+case isPlanChange(r): // a new plan, subscription, add-on or seats
+	access = entitlement.Change
+case r.Method == http.MethodGet:
 	access = entitlement.Read
 }
 if err := st.Check(access); err != nil {
@@ -214,7 +246,7 @@ of a lock while its renewal is agreed. The host stores it, with who granted it a
 and applies it as it works the standing out:
 
 ```go
-st = st.Waive(time.Now(), studio.Waivers...) // e.g. {Lifts: entitlement.BlockChanges, Until: agreedBy}
+st = st.Waive(time.Now(), studio.Waivers...) // e.g. {Lifts: entitlement.BlockWrites, Until: agreedBy}
 ```
 
 A waiver always ends: one with a zero `Until` lifts nothing. While one applies, the
@@ -222,9 +254,32 @@ standing keeps its stage, says what was lifted in `Waived`, and its `Next` is no
 than the waiver's end. A free month is not a waiver: it is a coupon or a moved trial end
 in Stripe, or a paid-until date moved on a month by the host.
 
-`BlockPlan` means the paid plan grants nothing. `Check` treats that as a locked account and
-refuses even reads; a product with a free plan to fall back to asks
-`Blocks(entitlement.BlockPlan)` first and checks the free plan's limits instead. A `Denial` is an error and an `http.Handler`, written as an
+The blocks follow Kill Bill's blocking states, and keep their values from release to
+release, so a host may store them, such as in a waiver:
+
+| Ours | Kill Bill | Meaning |
+| --- | --- | --- |
+| `BlockWrites` | — | Read-only: the tenant may read, and write nothing. `Write` is refused. |
+| `BlockEntitlement` | `blockEntitlement` | The paid plan grants nothing. `Read` and `Write` are refused. |
+| `BlockChange` | `blockChange` | No new plan, subscription or add-on, and no change to one. `Change` is refused. |
+| `BlockBilling` | `blockBilling` | No charges accrue for the period. No request is refused: the host pauses collection. |
+
+The stage names `StageGrace`, `StageReadOnly` and `StageLocked` are shared by every
+product. The lock above is Kill Bill's `disableEntitlementAndChangesBlocked` with our
+writes and billing blocked too, and a waiver that lifts every block is its
+`OVERDUE_ENFORCEMENT_OFF`, except that a waiver always ends.
+
+None of the bits does anything by itself: `Allows` and `Check` answer for an access, and
+the host acts on `BlockBilling`. The bits are orthogonal, as Kill Bill's are, so
+`BlockEntitlement` alone leaves a `Change` allowed: the tenant of a canceled subscription
+can take out another. Paying, the portal and its card flow, and cancelling are not an
+`Access`, and no standing refuses them, since they are how a tenant gets out of one.
+`BlockChanges` and `BlockPlan` are deprecated names for `BlockWrites` and
+`BlockEntitlement`; `BlockChange`, singular, is the billing-change block.
+
+`Check` treats a blocked entitlement as a locked account and refuses even reads; a product
+with a free plan to fall back to asks `Blocks(entitlement.BlockEntitlement)` first and checks
+the free plan's limits instead. A `Denial` is an error and an `http.Handler`, written as an
 RFC 9457 problem with status 402. Find one in an error chain with
 `errors.AsType[*entitlement.Denial](err)`:
 
