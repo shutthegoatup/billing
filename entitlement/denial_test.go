@@ -31,7 +31,8 @@ type mayiCases struct {
 		} `json:"inputs"`
 		Decision struct {
 			Context struct {
-				Reason   Reason `json:"reason"`
+				Reason   Reason          `json:"reason"`
+				Error    json.RawMessage `json:"error"`
 				Standing struct {
 					Stage string `json:"stage"`
 				} `json:"standing"`
@@ -125,6 +126,11 @@ next:
 		for _, name := range in.Standing.Blocks {
 			block, known := blocks[name]
 			if !known {
+				// mayi has no answer for a block it does not know. Any other case naming
+				// one means the blocks here and there have drifted apart.
+				if c.Decision.Context.Error == nil {
+					t.Fatalf("%s: no block here is %q", c.Name, name)
+				}
 				continue next
 			}
 			st.Block |= block
@@ -142,10 +148,18 @@ next:
 	}
 }
 
-// readProblem reads body as a client of mayi's would: the reason of a problem that is one
-// of mayi's with exactly its facts, and no reason for a plain about:blank refusal. Any
-// other body fails the test.
-func readProblem(t *testing.T, body []byte) (reason Reason, detail string) {
+// read is what a client of mayi's makes of a problem.
+type read struct {
+	reason      Reason
+	detail      string
+	name        string // the stage, the feature or the limit
+	limit, used int64
+}
+
+// readProblem reads body as a client of mayi's would: a problem that is one of mayi's
+// with exactly its facts, or a plain about:blank refusal, which has no reason. Any other
+// body fails the test.
+func readProblem(t *testing.T, body []byte) read {
 	t.Helper()
 	var p struct {
 		Type     *string `json:"type"`
@@ -180,21 +194,22 @@ func readProblem(t *testing.T, body []byte) (reason Reason, detail string) {
 		}
 	}
 	const types = "https://shutthegoatup.com/mayi/problems/"
+	got := read{detail: p.Detail}
 	switch {
 	case *p.Type == "about:blank" && *p.Title == "Forbidden" && facts == 0:
 	case *p.Type == types+"standing" && *p.Title == "Billing standing does not allow this" &&
 		facts == 1 && p.Standing != nil && p.Standing.Stage != "":
-		reason = ReasonStanding
+		got.reason, got.name = ReasonStanding, p.Standing.Stage
 	case *p.Type == types+"entitlement" && *p.Title == "Not included in the plan" &&
 		facts == 1 && p.Entitlement != nil && p.Entitlement.Feature != "":
-		reason = ReasonEntitlement
+		got.reason, got.name = ReasonEntitlement, p.Entitlement.Feature
 	case *p.Type == types+"quota" && *p.Title == "Limit reached" &&
 		facts == 1 && p.Quota != nil && p.Quota.Name != "" && exact(p.Quota.Used) && exact(p.Quota.HardLimit):
-		reason = ReasonQuota
+		got.reason, got.name, got.limit, got.used = ReasonQuota, p.Quota.Name, *p.Quota.HardLimit, *p.Quota.Used
 	default:
 		t.Fatalf("%s: neither one of mayi's problems with its facts nor a plain refusal", body)
 	}
-	return reason, p.Detail
+	return got
 }
 
 func TestEveryDenialIsAProblemAClientCanRead(t *testing.T) {
@@ -205,12 +220,16 @@ func TestEveryDenialIsAProblemAClientCanRead(t *testing.T) {
 	}{
 		"a standing":                      {Standing{Stage: "read_only", Block: BlockWrites}.Check(Write), ReasonStanding},
 		"a standing with no stage":        {Standing{Block: BlockWrites}.Check(Write), ""},
+		"a stage that is not UTF-8":       {Standing{Stage: "read\xffonly", Block: BlockWrites}.Check(Write), ""},
 		"a feature":                       {Feature("exports"), ReasonEntitlement},
 		"a feature with no name":          {Feature(""), ""},
+		"a feature that is not UTF-8":     {Feature("exp\xfforts"), ""},
 		"a limit":                         {Limit("seats", 5, 5), ReasonQuota},
 		"a limit of none":                 {Limit("seats", 0, 0), ReasonQuota},
+		"a limit passed":                  {Limit("seats", 5, 8), ReasonQuota},
 		"the largest counts":              {Limit("seats", most, most), ReasonQuota},
 		"a limit with no name":            {Limit("", 5, 5), ""},
+		"a limit that is not UTF-8":       {Limit("se\xffats", 5, 5), ""},
 		"a negative limit":                {Limit("seats", -1, 0), ""},
 		"a negative use":                  {Limit("seats", 5, -1), ""},
 		"a limit too large to stay exact": {Limit("seats", most+1, 0), ""},
@@ -231,9 +250,11 @@ func TestEveryDenialIsAProblemAClientCanRead(t *testing.T) {
 				if rec.Code != http.StatusForbidden || rec.Header().Get("Content-Type") != "application/problem+json" {
 					t.Errorf("wrote %d %s", rec.Code, rec.Header().Get("Content-Type"))
 				}
-				reason, wrote := readProblem(t, rec.Body.Bytes())
-				if reason != tc.reason || d.Reason() != tc.reason || wrote != detail {
-					t.Errorf("wrote %s for a denial of reason %q, want %q", rec.Body, d.Reason(), tc.reason)
+				// What the host reads back is what the client was sent.
+				limit, most, taken := d.Limit()
+				held := read{d.Reason(), detail, d.Stage() + d.Feature() + limit, most, taken}
+				if got := readProblem(t, rec.Body.Bytes()); got != held || got.reason != tc.reason {
+					t.Errorf("wrote %s: read as %+v, held as %+v, want reason %q", rec.Body, got, held, tc.reason)
 				}
 			})
 		}

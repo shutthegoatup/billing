@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"unicode/utf8"
 )
 
 // Reason is why a request was refused, as [mayi] names it.
@@ -20,10 +21,7 @@ const (
 	ReasonQuota Reason = "quota"
 )
 
-// ProblemType is the RFC 9457 type of a refusal for the reason, and about:blank for any
-// other value. The status is 403 whatever the reason, so the type is what a client tells
-// them apart by.
-func (r Reason) ProblemType() string {
+func (r Reason) problemType() string {
 	switch r {
 	case ReasonStanding, ReasonEntitlement, ReasonQuota:
 		return "https://shutthegoatup.com/mayi/problems/" + string(r)
@@ -62,10 +60,14 @@ type Denial struct {
 	limit, used int64
 }
 
-// Feature refuses a feature the tenant's plan does not include. With no name it is a
-// plain refusal.
+// named reports whether name can be a fact. JSON cannot carry one that is not UTF-8, so
+// a client would be sent a different name from the one the host reads back.
+func named(name string) bool { return name != "" && utf8.ValidString(name) }
+
+// Feature refuses a feature the tenant's plan does not include. A name that is empty or
+// not UTF-8 gives a plain refusal.
 func Feature(feature string) *Denial {
-	if feature == "" {
+	if !named(feature) {
 		return &Denial{}
 	}
 	return &Denial{reason: ReasonEntitlement, name: feature}
@@ -74,10 +76,10 @@ func Feature(feature string) *Denial {
 // maxCount is the largest integer every JSON reader keeps exact (RFC 7493).
 const maxCount = 1<<53 - 1
 
-// Limit refuses a request that would take used past limit. With no name, or a count that
-// is negative or over 2^53-1, it is a plain refusal.
+// Limit refuses a request that would take used past limit. A name that is empty or not
+// UTF-8, or a count that is negative or over 2^53-1, gives a plain refusal.
 func Limit(name string, limit, used int64) *Denial {
-	if name == "" || limit < 0 || limit > maxCount || used < 0 || used > maxCount {
+	if !named(name) || limit < 0 || limit > maxCount || used < 0 || used > maxCount {
 		return &Denial{}
 	}
 	return &Denial{reason: ReasonQuota, name: name, limit: limit, used: used}
@@ -149,7 +151,7 @@ func (d Denial) MarshalJSON() ([]byte, error) {
 		Standing    *standing    `json:"standing,omitempty"`
 		Entitlement *entitlement `json:"entitlement,omitempty"`
 		Quota       *quota       `json:"quota,omitempty"`
-	}{Type: d.reason.ProblemType(), Title: d.reason.title(), Status: http.StatusForbidden, Detail: d.Detail}
+	}{Type: d.reason.problemType(), Title: d.reason.title(), Status: http.StatusForbidden, Detail: d.Detail}
 	switch d.reason {
 	case ReasonStanding:
 		problem.Standing = &standing{d.name}

@@ -108,12 +108,13 @@ func (s Standing) Allows(a Access) bool {
 }
 
 // Check is [Standing.Allows] as an error: nil, or a [Denial] for the stage. A standing
-// with no Stage has no name to give a client, so its refusal is a plain one.
+// whose Stage is empty or not UTF-8 has no name to give a client, so its refusal is a
+// plain one.
 func (s Standing) Check(a Access) error {
 	if s.Allows(a) {
 		return nil
 	}
-	if s.Stage == "" {
+	if !named(s.Stage) {
 		return &Denial{}
 	}
 	return &Denial{reason: ReasonStanding, name: s.Stage}
