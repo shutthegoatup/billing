@@ -11,7 +11,7 @@ import (
 )
 
 // mayiCases is testdata/mayi/decide.json: what mayi 0.1 says a producer decides and
-// writes. It is spec/cases/decide.json of github.com/shutthegoatup/mayi at commit 543ea4e.
+// writes. It is spec/cases/decide.json of github.com/shutthegoatup/mayi at commit df694b0.
 type mayiCases struct {
 	Catalogue []struct {
 		Name   string `json:"name"`
@@ -113,7 +113,6 @@ func TestAStandingRefusesWhatMayiSaysItBlocks(t *testing.T) {
 		refused bool
 	}
 	seen := map[outcome]bool{}
-next:
 	for _, c := range cases.Cases {
 		access, checked := accesses[accessOf[c.Asked.Action]]
 		in := c.Inputs
@@ -124,18 +123,15 @@ next:
 		}
 		st := Standing{Stage: in.Standing.Stage}
 		for _, name := range in.Standing.Blocks {
-			block, known := blocks[name]
-			if !known {
-				// mayi has no answer for a block it does not know. Any other case naming
-				// one means the blocks here and there have drifted apart.
-				if c.Decision.Context.Error == nil {
-					t.Fatalf("%s: no block here is %q", c.Name, name)
-				}
-				continue next
-			}
-			st.Block |= block
+			st.Block |= blocks[name]
 		}
 		refused := st.Check(access) != nil
+		// mayi has no answer where only a block it does not know might refuse, and a
+		// Standing cannot hold such a block. A block renamed there still fails below: its
+		// cases expect a refusal that the blocks here no longer give.
+		if !refused && c.Decision.Context.Error != nil {
+			continue
+		}
 		if want := c.Decision.Context.Reason == ReasonStanding; refused != want {
 			t.Errorf("%s: refused = %v, want %v", c.Name, refused, want)
 		}

@@ -10,7 +10,8 @@
     {"name": "custom_domain.set", "resource": "studio", "access": "write", "feature": "custom_domain"},
     {"name": "export.create", "resource": "studio", "access": "write", "feature": "exports", "limit": "exports"},
     {"name": "plan.change", "resource": "studio", "access": "change"},
-    {"name": "invoice.pay", "resource": "studio", "access": "exempt"}
+    {"name": "invoice.pay", "resource": "studio", "access": "exempt"},
+    {"name": "support.call", "resource": "studio", "access": "exempt", "feature": "phone_support"}
   ],
   "cases": [
     {
@@ -193,6 +194,88 @@
       "inputs": {"permitted": true, "standing": {"stage": "read_only", "blocks": ["writes"]}},
       "decision": {"decision": false, "context": {"reason": "standing", "standing": {"stage": "read_only"}}},
       "problem": {"type": "https://shutthegoatup.com/mayi/problems/standing", "title": "Billing standing does not allow this", "status": 403, "standing": {"stage": "read_only"}}
+    },
+    {
+      "name": "standing: a writes block leaves a change allowed",
+      "asked": {"action": "plan.change", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "read_only", "blocks": ["writes"]}},
+      "decision": {"decision": true}
+    },
+    {
+      "name": "standing: a change block leaves a write allowed",
+      "asked": {"action": "project.update", "resource": {"type": "project", "id": "p_7"}},
+      "inputs": {"permitted": true, "standing": {"stage": "frozen_plan", "blocks": ["change"]}},
+      "decision": {"decision": true}
+    },
+    {
+      "name": "standing: a billing block leaves a change allowed",
+      "asked": {"action": "plan.change", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "paused", "blocks": ["billing"]}},
+      "decision": {"decision": true}
+    },
+    {
+      "name": "standing: a block the producer knows settles it beside one it does not",
+      "asked": {"action": "project.update", "resource": {"type": "project", "id": "p_7"}},
+      "inputs": {"permitted": true, "standing": {"stage": "frozen", "blocks": ["frozen", "writes"]}},
+      "decision": {"decision": false, "context": {"reason": "standing", "standing": {"stage": "frozen"}}},
+      "problem": {"type": "https://shutthegoatup.com/mayi/problems/standing", "title": "Billing standing does not allow this", "status": 403, "standing": {"stage": "frozen"}}
+    },
+    {
+      "name": "no answer when only a block the producer does not know might refuse",
+      "asked": {"action": "project.read", "resource": {"type": "project", "id": "p_7"}},
+      "inputs": {"permitted": true, "standing": {"stage": "frozen", "blocks": ["writes", "frozen"]}},
+      "decision": {"decision": false, "context": {"error": {}}}
+    },
+    {
+      "name": "an exempt action is not checked against blocks, known or not",
+      "asked": {"action": "invoice.pay", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "frozen", "blocks": ["frozen"]}},
+      "decision": {"decision": true}
+    },
+    {
+      "name": "rbac still answers beside a block the producer does not know",
+      "asked": {"action": "project.update", "resource": {"type": "project", "id": "p_7"}},
+      "inputs": {"permitted": false, "standing": {"stage": "frozen", "blocks": ["frozen"]}},
+      "decision": {"decision": false, "context": {"reason": "rbac"}},
+      "problem": {"type": "https://shutthegoatup.com/mayi/problems/rbac", "title": "Not permitted", "status": 403}
+    },
+    {
+      "name": "an exempt action still needs its feature",
+      "asked": {"action": "support.call", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "locked", "blocks": ["writes", "entitlement", "change"]}, "features": []},
+      "decision": {"decision": false, "context": {"reason": "entitlement", "entitlement": {"feature": "phone_support"}}},
+      "problem": {"type": "https://shutthegoatup.com/mayi/problems/entitlement", "title": "Not included in the plan", "status": 403, "entitlement": {"feature": "phone_support"}}
+    },
+    {
+      "name": "an exempt action with its feature is allowed in any standing",
+      "asked": {"action": "support.call", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "locked", "blocks": ["writes", "entitlement", "change"]}, "features": ["phone_support"]},
+      "decision": {"decision": true}
+    },
+    {
+      "name": "a hardLimit of 0 is a limit",
+      "asked": {"action": "members.invite", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "active", "blocks": []}, "limits": {"seats": {"used": 0, "hardLimit": 0}}},
+      "decision": {"decision": false, "context": {"reason": "quota", "quota": {"name": "seats", "used": 0, "hardLimit": 0}}},
+      "problem": {"type": "https://shutthegoatup.com/mayi/problems/quota", "title": "Limit reached", "status": 403, "quota": {"name": "seats", "used": 0, "hardLimit": 0}}
+    },
+    {
+      "name": "no answer for an unknown action even when the person is not permitted",
+      "asked": {"action": "reports.export", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": false, "standing": {"stage": "active", "blocks": []}},
+      "decision": {"decision": false, "context": {"error": {}}}
+    },
+    {
+      "name": "no answer for the wrong type of resource even when the person is not permitted",
+      "asked": {"action": "members.invite", "resource": {"type": "project", "id": "p_7"}},
+      "inputs": {"permitted": false},
+      "decision": {"decision": false, "context": {"error": {}}}
+    },
+    {
+      "name": "no answer when there are no limits at all for an action that counts against one",
+      "asked": {"action": "members.invite", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "active", "blocks": []}},
+      "decision": {"decision": false, "context": {"error": {}}}
     }
   ]
 }
