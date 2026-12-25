@@ -51,8 +51,8 @@ func ExampleDenial() {
 		fmt.Println(rec.Body.String())
 	}
 	// Output:
-	// 402 application/problem+json
-	// {"type":"https://shutthegoatup.com/problems/not-entitled","title":"Not entitled","status":402,"detail":"your plan's workspaces limit of 3 is reached","reason":"limit","feature":"workspaces","limit":3,"used":3}
+	// 403 application/problem+json
+	// {"type":"https://shutthegoatup.com/mayi/problems/quota","title":"Limit reached","status":403,"quota":{"name":"workspaces","used":3,"hardLimit":3}}
 }
 
 func ExampleStanding_Check() {
@@ -61,7 +61,7 @@ func ExampleStanding_Check() {
 
 	err := readOnly.Check(entitlement.Write)
 	d, ok := errors.AsType[*entitlement.Denial](err)
-	fmt.Println(ok, d.Reason, err)
+	fmt.Println(ok, d.Reason(), err)
 	// Output:
 	// <nil>
 	// true standing your account is read_only until it is paid

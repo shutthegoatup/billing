@@ -29,7 +29,8 @@
 //
 // What each plan includes stays in the product. When the product refuses a request because
 // of the plan, its standing or a limit, it returns a [Denial], which every product writes
-// the same way: 402 Payment Required, as an RFC 9457 problem a client can act on.
+// the same way: the RFC 9457 problem that [mayi] defines for the reason, with status 403
+// and the facts a client needs to choose what to show.
 //
 //	if err := standing.Check(entitlement.Write); err != nil {
 //		return err
@@ -38,4 +39,6 @@
 //	if d, ok := errors.AsType[*entitlement.Denial](err); ok {
 //		d.ServeHTTP(w, r)
 //	}
+//
+// [mayi]: https://github.com/shutthegoatup/mayi
 package entitlement

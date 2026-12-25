@@ -76,7 +76,7 @@ const (
 // Standing is where a tenant's billing stands at a moment. Its zero value blocks nothing.
 type Standing struct {
 	// Stage names it, such as [StageActive], [StageGrace] or [StageReadOnly]. A client may
-	// show it.
+	// show it, and a refusal carries it, so a standing that blocks needs one.
 	Stage string
 	Block Block
 	// Next is when the next stage starts, if one is due without anything being paid, and
@@ -107,12 +107,16 @@ func (s Standing) Allows(a Access) bool {
 	}
 }
 
-// Check is [Standing.Allows] as an error: nil, or a [Denial] for the stage.
+// Check is [Standing.Allows] as an error: nil, or a [Denial] for the stage. A standing
+// with no Stage has no name to give a client, so its refusal is a plain one.
 func (s Standing) Check(a Access) error {
 	if s.Allows(a) {
 		return nil
 	}
-	return &Denial{Reason: ReasonStanding, Stage: s.Stage}
+	if s.Stage == "" {
+		return &Denial{}
+	}
+	return &Denial{reason: ReasonStanding, name: s.Stage}
 }
 
 // Waiver lifts some of a standing's blocks until a time, such as keeping a tenant out of a

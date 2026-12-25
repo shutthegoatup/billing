@@ -1,0 +1,198 @@
+{
+  "$schema": "../schema/cases.schema.json",
+  "mayi": "0.1",
+  "kind": "decide",
+  "description": "From what a producer knows to the decision it returns and the problem it writes (sections 2, 3 and 5).",
+  "catalogue": [
+    {"name": "project.read", "resource": "project", "access": "read"},
+    {"name": "project.update", "resource": "project", "access": "write"},
+    {"name": "members.invite", "resource": "studio", "access": "write", "limit": "seats"},
+    {"name": "custom_domain.set", "resource": "studio", "access": "write", "feature": "custom_domain"},
+    {"name": "export.create", "resource": "studio", "access": "write", "feature": "exports", "limit": "exports"},
+    {"name": "plan.change", "resource": "studio", "access": "change"},
+    {"name": "invoice.pay", "resource": "studio", "access": "exempt"}
+  ],
+  "cases": [
+    {
+      "name": "allowed when every step passes",
+      "asked": {"action": "members.invite", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "active", "blocks": []}, "limits": {"seats": {"used": 3, "hardLimit": 5}}},
+      "decision": {"decision": true}
+    },
+    {
+      "name": "rbac when the person is not permitted",
+      "asked": {"action": "project.update", "resource": {"type": "project", "id": "p_7"}},
+      "inputs": {"permitted": false, "standing": {"stage": "active", "blocks": []}},
+      "decision": {"decision": false, "context": {"reason": "rbac"}},
+      "problem": {"type": "https://shutthegoatup.com/mayi/problems/rbac", "title": "Not permitted", "status": 403}
+    },
+    {
+      "name": "rbac comes first and carries nothing about the tenant",
+      "asked": {"action": "export.create", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": false, "standing": {"stage": "locked", "blocks": ["writes", "entitlement", "change"]}, "features": [], "limits": {"exports": {"used": 9, "hardLimit": 5}}},
+      "decision": {"decision": false, "context": {"reason": "rbac"}},
+      "problem": {"type": "https://shutthegoatup.com/mayi/problems/rbac", "title": "Not permitted", "status": 403}
+    },
+    {
+      "name": "standing: read-only blocks a write",
+      "asked": {"action": "project.update", "resource": {"type": "project", "id": "p_7"}},
+      "inputs": {"permitted": true, "standing": {"stage": "read_only", "blocks": ["writes"]}},
+      "decision": {"decision": false, "context": {"reason": "standing", "standing": {"stage": "read_only"}}},
+      "problem": {"type": "https://shutthegoatup.com/mayi/problems/standing", "title": "Billing standing does not allow this", "status": 403, "standing": {"stage": "read_only"}}
+    },
+    {
+      "name": "standing: read-only leaves a read allowed",
+      "asked": {"action": "project.read", "resource": {"type": "project", "id": "p_7"}},
+      "inputs": {"permitted": true, "standing": {"stage": "read_only", "blocks": ["writes"]}},
+      "decision": {"decision": true}
+    },
+    {
+      "name": "standing: a locked tenant cannot read",
+      "asked": {"action": "project.read", "resource": {"type": "project", "id": "p_7"}},
+      "inputs": {"permitted": true, "standing": {"stage": "locked", "blocks": ["entitlement"]}},
+      "decision": {"decision": false, "context": {"reason": "standing", "standing": {"stage": "locked"}}},
+      "problem": {"type": "https://shutthegoatup.com/mayi/problems/standing", "title": "Billing standing does not allow this", "status": 403, "standing": {"stage": "locked"}}
+    },
+    {
+      "name": "standing: a locked tenant cannot write",
+      "asked": {"action": "project.update", "resource": {"type": "project", "id": "p_7"}},
+      "inputs": {"permitted": true, "standing": {"stage": "locked", "blocks": ["entitlement"]}},
+      "decision": {"decision": false, "context": {"reason": "standing", "standing": {"stage": "locked"}}},
+      "problem": {"type": "https://shutthegoatup.com/mayi/problems/standing", "title": "Billing standing does not allow this", "status": 403, "standing": {"stage": "locked"}}
+    },
+    {
+      "name": "standing: a blocked change",
+      "asked": {"action": "plan.change", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "locked", "blocks": ["entitlement", "change"]}},
+      "decision": {"decision": false, "context": {"reason": "standing", "standing": {"stage": "locked"}}},
+      "problem": {"type": "https://shutthegoatup.com/mayi/problems/standing", "title": "Billing standing does not allow this", "status": 403, "standing": {"stage": "locked"}}
+    },
+    {
+      "name": "standing: entitlement alone leaves a change allowed",
+      "asked": {"action": "plan.change", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "ended", "blocks": ["entitlement"]}},
+      "decision": {"decision": true}
+    },
+    {
+      "name": "standing: a billing block refuses nothing",
+      "asked": {"action": "project.update", "resource": {"type": "project", "id": "p_7"}},
+      "inputs": {"permitted": true, "standing": {"stage": "paused", "blocks": ["billing"]}},
+      "decision": {"decision": true}
+    },
+    {
+      "name": "standing: an exempt action is never blocked",
+      "asked": {"action": "invoice.pay", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "locked", "blocks": ["writes", "entitlement", "change", "billing"]}},
+      "decision": {"decision": true}
+    },
+    {
+      "name": "standing comes before entitlement",
+      "asked": {"action": "custom_domain.set", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "read_only", "blocks": ["writes"]}, "features": []},
+      "decision": {"decision": false, "context": {"reason": "standing", "standing": {"stage": "read_only"}}},
+      "problem": {"type": "https://shutthegoatup.com/mayi/problems/standing", "title": "Billing standing does not allow this", "status": 403, "standing": {"stage": "read_only"}}
+    },
+    {
+      "name": "entitlement when the plan lacks the feature",
+      "asked": {"action": "custom_domain.set", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "active", "blocks": []}, "features": ["exports"]},
+      "decision": {"decision": false, "context": {"reason": "entitlement", "entitlement": {"feature": "custom_domain"}}},
+      "problem": {"type": "https://shutthegoatup.com/mayi/problems/entitlement", "title": "Not included in the plan", "status": 403, "entitlement": {"feature": "custom_domain"}}
+    },
+    {
+      "name": "entitlement comes before quota",
+      "asked": {"action": "export.create", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "active", "blocks": []}, "features": [], "limits": {"exports": {"used": 5, "hardLimit": 5}}},
+      "decision": {"decision": false, "context": {"reason": "entitlement", "entitlement": {"feature": "exports"}}},
+      "problem": {"type": "https://shutthegoatup.com/mayi/problems/entitlement", "title": "Not included in the plan", "status": 403, "entitlement": {"feature": "exports"}}
+    },
+    {
+      "name": "quota when the limit is reached",
+      "asked": {"action": "members.invite", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "active", "blocks": []}, "limits": {"seats": {"used": 5, "hardLimit": 5}}},
+      "decision": {"decision": false, "context": {"reason": "quota", "quota": {"name": "seats", "used": 5, "hardLimit": 5}}},
+      "problem": {"type": "https://shutthegoatup.com/mayi/problems/quota", "title": "Limit reached", "status": 403, "quota": {"name": "seats", "used": 5, "hardLimit": 5}}
+    },
+    {
+      "name": "quota when over the limit, as after a downgrade",
+      "asked": {"action": "members.invite", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "active", "blocks": []}, "limits": {"seats": {"used": 8, "hardLimit": 5}}},
+      "decision": {"decision": false, "context": {"reason": "quota", "quota": {"name": "seats", "used": 8, "hardLimit": 5}}},
+      "problem": {"type": "https://shutthegoatup.com/mayi/problems/quota", "title": "Limit reached", "status": 403, "quota": {"name": "seats", "used": 8, "hardLimit": 5}}
+    },
+    {
+      "name": "a feature in the plan and a limit with room allow",
+      "asked": {"action": "export.create", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "active", "blocks": []}, "features": ["exports"], "limits": {"exports": {"used": 4, "hardLimit": 5}}},
+      "decision": {"decision": true}
+    },
+    {
+      "name": "a limit with no hardLimit never refuses",
+      "asked": {"action": "members.invite", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "active", "blocks": []}, "limits": {"seats": {"used": 250}}},
+      "decision": {"decision": true}
+    },
+    {
+      "name": "an exempt action needs no standing",
+      "asked": {"action": "invoice.pay", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true},
+      "decision": {"decision": true}
+    },
+    {
+      "name": "no answer for an action the catalogue does not hold",
+      "asked": {"action": "reports.export", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "active", "blocks": []}},
+      "decision": {"decision": false, "context": {"error": {}}}
+    },
+    {
+      "name": "no answer for an action asked on the wrong type of resource",
+      "asked": {"action": "members.invite", "resource": {"type": "project", "id": "p_7"}},
+      "inputs": {"permitted": true, "standing": {"stage": "active", "blocks": []}, "limits": {"seats": {"used": 3, "hardLimit": 5}}},
+      "decision": {"decision": false, "context": {"error": {}}}
+    },
+    {
+      "name": "no answer when the permission input is missing",
+      "asked": {"action": "project.update", "resource": {"type": "project", "id": "p_7"}},
+      "inputs": {"standing": {"stage": "active", "blocks": []}},
+      "decision": {"decision": false, "context": {"error": {}}}
+    },
+    {
+      "name": "no answer when standing is missing for an action it could block",
+      "asked": {"action": "project.update", "resource": {"type": "project", "id": "p_7"}},
+      "inputs": {"permitted": true},
+      "decision": {"decision": false, "context": {"error": {}}}
+    },
+    {
+      "name": "no answer when the plan's features are missing for an action that needs one",
+      "asked": {"action": "custom_domain.set", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "active", "blocks": []}},
+      "decision": {"decision": false, "context": {"error": {}}}
+    },
+    {
+      "name": "no answer when the limit's entry is missing",
+      "asked": {"action": "members.invite", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "active", "blocks": []}, "limits": {}},
+      "decision": {"decision": false, "context": {"error": {}}}
+    },
+    {
+      "name": "no answer for a block the producer does not know",
+      "asked": {"action": "project.update", "resource": {"type": "project", "id": "p_7"}},
+      "inputs": {"permitted": true, "standing": {"stage": "frozen", "blocks": ["frozen"]}},
+      "decision": {"decision": false, "context": {"error": {}}}
+    },
+    {
+      "name": "rbac still answers when later inputs are missing",
+      "asked": {"action": "project.update", "resource": {"type": "project", "id": "p_7"}},
+      "inputs": {"permitted": false},
+      "decision": {"decision": false, "context": {"reason": "rbac"}},
+      "problem": {"type": "https://shutthegoatup.com/mayi/problems/rbac", "title": "Not permitted", "status": 403}
+    },
+    {
+      "name": "standing still answers when later inputs are missing",
+      "asked": {"action": "custom_domain.set", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "standing": {"stage": "read_only", "blocks": ["writes"]}},
+      "decision": {"decision": false, "context": {"reason": "standing", "standing": {"stage": "read_only"}}},
+      "problem": {"type": "https://shutthegoatup.com/mayi/problems/standing", "title": "Billing standing does not allow this", "status": 403, "standing": {"stage": "read_only"}}
+    }
+  ]
+}
