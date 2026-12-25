@@ -145,7 +145,6 @@ func TestUnpaidSinceIsWhenTheOldestInvoiceOwedWasDue(t *testing.T) {
 			`{"id":"open_1","status":"open","status_transitions":{"finalized_at":1767225600}}`,
 			`{"id":"open_2","status":"open","due_date":1764547200,"status_transitions":{"finalized_at":1761955200}}`,
 		},
-		"uncollectible": {`{"id":"uncollectible_1","status":"uncollectible","status_transitions":{"finalized_at":1769904000}}`},
 	})
 	since, err := c.UnpaidSince(t.Context(), "cus_1")
 	if err != nil {
@@ -155,21 +154,28 @@ func TestUnpaidSinceIsWhenTheOldestInvoiceOwedWasDue(t *testing.T) {
 		t.Errorf("UnpaidSince = %v, want %v: an invoice's due date, on a later page, not its finalising", since, want)
 	}
 	for _, q := range *asked {
-		if q.Get("customer") != "cus_1" || q.Get("limit") != "100" {
+		if q.Get("customer") != "cus_1" || q.Get("limit") != "100" || q.Get("status") != "open" {
 			t.Errorf("asked %v", q)
 		}
 	}
-	if len(*asked) != 3 {
-		t.Errorf("asked %d pages, want both pages of open and one of uncollectible", len(*asked))
+	if len(*asked) != 2 {
+		t.Errorf("asked %d pages, want both pages of open invoices", len(*asked))
 	}
 }
 
-func TestAnUncollectibleInvoiceIsStillOwed(t *testing.T) {
-	c, _ := invoicesByStatus(t, map[string][]string{
-		"uncollectible": {`{"id":"uncollectible_1","status":"uncollectible","status_transitions":{"finalized_at":1769904000}}`},
+// Marking an invoice uncollectible is how a host forgives it, as Kill Bill's write-off.
+func TestAnUncollectibleInvoiceIsNotOwed(t *testing.T) {
+	c, asked := invoicesByStatus(t, map[string][]string{
+		"open":          {`{"id":"open_1","status":"open","status_transitions":{"finalized_at":1769904000}}`},
+		"uncollectible": {`{"id":"uncollectible_1","status":"uncollectible","status_transitions":{"finalized_at":1700000000}}`},
 	})
 	if since, err := c.UnpaidSince(t.Context(), "cus_1"); err != nil || !since.Equal(time.Unix(1769904000, 0)) {
-		t.Errorf("UnpaidSince = %v, %v: a written-off invoice is not paid", since, err)
+		t.Errorf("UnpaidSince = %v, %v: an older written-off invoice still counted", since, err)
+	}
+	for _, q := range *asked {
+		if q.Get("status") == "uncollectible" {
+			t.Errorf("asked for uncollectible invoices: %v", q)
+		}
 	}
 }
 

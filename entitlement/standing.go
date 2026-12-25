@@ -6,33 +6,77 @@ import (
 	"time"
 )
 
-// Block is what billing stops a tenant doing.
+// Block is what billing stops a tenant doing. The bits follow Kill Bill's blocking states
+// (blockEntitlement, blockChange, blockBilling), plus BlockWrites, which Kill Bill has no
+// equivalent of. Their values are stable, so a host may store them, such as in a waiver.
+//
+// None of them does anything by itself. [Standing.Allows] answers for the bits about
+// access; BlockBilling refuses no request and is the host's to act on, such as with
+// [github.com/shutthegoatup/billing/stripe.Client.SetCollectionPaused].
 type Block uint8
 
 const (
-	// BlockChanges leaves the tenant able to read what it has, and nothing more.
-	BlockChanges Block = 1 << iota
-	// BlockPlan stops the plan granting anything.
-	BlockPlan
+	// BlockWrites makes the tenant read-only: it may read what it has, and change nothing.
+	BlockWrites Block = 1 << iota
+	// BlockEntitlement stops the paid plan granting anything (Kill Bill's
+	// blockEntitlement), so even reads are refused.
+	BlockEntitlement
+	// BlockChange refuses a billing change (Kill Bill's blockChange): no new subscription
+	// or add-on, and no change of plan or quantity. Not to be confused with the deprecated
+	// BlockChanges, which is BlockWrites.
+	BlockChange
+	// BlockBilling stops charges accruing for the blocked period (Kill Bill's
+	// blockBilling). It refuses no request: the host stops collection while it is set.
+	BlockBilling
 )
 
-// StageActive is the stage of a standing that blocks nothing because nothing is owed.
-const StageActive = "active"
+const (
+	// BlockChanges is BlockWrites.
+	//
+	// Deprecated: use [BlockWrites]. Its name read as "billing changes", which is now
+	// [BlockChange].
+	BlockChanges = BlockWrites
+	// BlockPlan is BlockEntitlement.
+	//
+	// Deprecated: use [BlockEntitlement], Kill Bill's name for it.
+	BlockPlan = BlockEntitlement
+)
 
-// Access is what a request does with a tenant's data.
+// The canonical names of a standing's stages. [StageActive] is the stage before a
+// [Policy]'s first; the others are names for a policy's stages that every product shares,
+// so a client can tell them apart without knowing the product.
+const (
+	// StageActive blocks nothing because nothing is owed.
+	StageActive = "active"
+	// StageGrace is owing, with nothing blocked yet.
+	StageGrace = "grace"
+	// StageReadOnly is usually BlockWrites | BlockChange.
+	StageReadOnly = "read_only"
+	// StageLocked is usually every block: Kill Bill's disableEntitlementAndChangesBlocked,
+	// with BlockWrites and BlockBilling.
+	StageLocked = "locked"
+)
+
+// Access is what a request does. Paying, a link to pay or to update a card, and cancelling
+// are never an Access: no standing refuses them, since they are how a tenant gets out of
+// one.
 type Access uint8
 
 // Write is the zero Access, so an Access left unset is checked as strictly as it can be.
 const (
-	// Write changes something.
+	// Write changes the tenant's data.
 	Write Access = iota
 	// Read leaves everything as it was.
 	Read
+	// Change takes out or changes a plan, subscription or add-on, such as an upgrade or
+	// more seats. A request that also writes data checks Write as well.
+	Change
 )
 
 // Standing is where a tenant's billing stands at a moment. Its zero value blocks nothing.
 type Standing struct {
-	// Stage names it, such as "active", "grace" or "read_only". A client may show it.
+	// Stage names it, such as [StageActive], [StageGrace] or [StageReadOnly]. A client may
+	// show it.
 	Stage string
 	Block Block
 	// Next is when the next stage starts, if one is due without anything being paid, and
@@ -45,13 +89,22 @@ type Standing struct {
 // Blocks reports whether any of b is blocked.
 func (s Standing) Blocks(b Block) bool { return s.Block&b != 0 }
 
-// Allows reports whether a request is allowed: a write needs changes unblocked, and any
-// request needs the plan unblocked.
+// Allows reports whether a request is allowed. BlockEntitlement refuses a Read and a
+// Write, BlockWrites a Write, and BlockChange a Change. The bits are orthogonal, as Kill
+// Bill's are: BlockEntitlement alone leaves a Change allowed, so that a tenant whose
+// subscription has ended can take out another, and a locked stage that should refuse one
+// sets BlockChange too. An Access this package does not define is refused by any of them.
 func (s Standing) Allows(a Access) bool {
-	if s.Blocks(BlockPlan) {
-		return false
+	switch a {
+	case Read:
+		return !s.Blocks(BlockEntitlement)
+	case Write:
+		return !s.Blocks(BlockEntitlement | BlockWrites)
+	case Change:
+		return !s.Blocks(BlockChange)
+	default:
+		return !s.Blocks(BlockEntitlement | BlockWrites | BlockChange)
 	}
-	return a == Read || !s.Blocks(BlockChanges)
 }
 
 // Check is [Standing.Allows] as an error: nil, or a [Denial] for the stage.
@@ -65,7 +118,8 @@ func (s Standing) Check(a Access) error {
 // Waiver lifts some of a standing's blocks until a time, such as keeping a tenant out of a
 // lock while its renewal is agreed. It always ends, since one that did not would be
 // access given away and forgotten: a waiver with a zero Until lifts nothing. The host
-// stores who granted it and why.
+// stores who granted it and why. One that lifts every block is Kill Bill's
+// OVERDUE_ENFORCEMENT_OFF, except that it ends.
 type Waiver struct {
 	Lifts Block
 	Until time.Time
@@ -101,9 +155,10 @@ type Stage struct {
 // the same After, the later in the policy applies.
 //
 //	entitlement.Policy{
-//		{Name: "grace", After: 0},
-//		{Name: "read_only", After: 7 * day, Block: entitlement.BlockChanges},
-//		{Name: "locked", After: 37 * day, Block: entitlement.BlockChanges | entitlement.BlockPlan},
+//		{Name: entitlement.StageGrace},
+//		{Name: entitlement.StageReadOnly, After: 7 * day, Block: entitlement.BlockWrites | entitlement.BlockChange},
+//		{Name: entitlement.StageLocked, After: 37 * day, Block: entitlement.BlockWrites | entitlement.BlockChange |
+//			entitlement.BlockEntitlement | entitlement.BlockBilling},
 //	}
 type Policy []Stage
 

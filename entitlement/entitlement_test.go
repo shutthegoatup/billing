@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,9 +15,9 @@ import (
 const day = 24 * time.Hour
 
 var invoiced = Policy{
-	{Name: "locked", After: 37 * day, Block: BlockChanges | BlockPlan},
+	{Name: "locked", After: 37 * day, Block: BlockWrites | BlockEntitlement},
 	{Name: "grace", After: 0},
-	{Name: "read_only", After: 7 * day, Block: BlockChanges},
+	{Name: "read_only", After: 7 * day, Block: BlockWrites},
 }
 
 func TestPolicyAt(t *testing.T) {
@@ -58,7 +59,7 @@ func TestNothingOwedIsActive(t *testing.T) {
 }
 
 func TestCheckNamesTheStage(t *testing.T) {
-	st := Standing{Stage: "read_only", Block: BlockChanges}
+	st := Standing{Stage: "read_only", Block: BlockWrites}
 	if err := st.Check(Read); err != nil {
 		t.Errorf("a read was refused: %v", err)
 	}
@@ -150,7 +151,7 @@ func TestADenialMarshalsAsAProblemHoweverItIsHeld(t *testing.T) {
 }
 
 func TestOfStagesWithTheSameAfterTheLaterApplies(t *testing.T) {
-	p := Policy{{Name: "grace", After: 0}, {Name: "read_only", After: 0, Block: BlockChanges}}
+	p := Policy{{Name: "grace", After: 0}, {Name: "read_only", After: 0, Block: BlockWrites}}
 	due := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	if st := p.At(due, due); st.Stage != "read_only" {
 		t.Errorf("At = %+v, want read_only", st)
@@ -158,14 +159,14 @@ func TestOfStagesWithTheSameAfterTheLaterApplies(t *testing.T) {
 }
 
 func TestAStandingDenialWithNoStageStillReads(t *testing.T) {
-	if got := (Standing{Block: BlockPlan}).Check(Read).Error(); strings.Contains(got, "  ") {
+	if got := (Standing{Block: BlockEntitlement}).Check(Read).Error(); strings.Contains(got, "  ") {
 		t.Errorf("detail %q", got)
 	}
 }
 
 func TestAnUnsetAccessIsAWrite(t *testing.T) {
 	var unset Access
-	if (Standing{Block: BlockChanges}).Allows(unset) {
+	if (Standing{Block: BlockWrites}).Allows(unset) {
 		t.Error("a read-only standing allows an Access left unset")
 	}
 }
@@ -173,24 +174,24 @@ func TestAnUnsetAccessIsAWrite(t *testing.T) {
 func TestAWaiverLiftsWhatItNamesUntilItEnds(t *testing.T) {
 	due := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
 	until := due.Add(14 * day)
-	keepWriting := Waiver{Lifts: BlockChanges, Until: until}
+	keepWriting := Waiver{Lifts: BlockWrites, Until: until}
 
 	st := invoiced.At(due, due.Add(8*day)).Waive(due.Add(8*day), keepWriting)
-	if st.Stage != "read_only" || !st.Allows(Write) || st.Waived != BlockChanges || st.Block != 0 || !st.Next.Equal(until) {
+	if st.Stage != "read_only" || !st.Allows(Write) || st.Waived != BlockWrites || st.Block != 0 || !st.Next.Equal(until) {
 		t.Errorf("during the waiver: %+v", st)
 	}
 	if st := invoiced.At(due, until).Waive(until, keepWriting); st.Allows(Write) || st.Waived != 0 {
 		t.Errorf("as the waiver ends: %+v", st)
 	}
-	locked := invoiced.At(due, due.Add(40*day)).Waive(due.Add(40*day), Waiver{Lifts: BlockChanges, Until: due.Add(60 * day)})
-	if locked.Allows(Read) || locked.Block != BlockPlan || locked.Waived != BlockChanges {
+	locked := invoiced.At(due, due.Add(40*day)).Waive(due.Add(40*day), Waiver{Lifts: BlockWrites, Until: due.Add(60 * day)})
+	if locked.Allows(Read) || locked.Block != BlockEntitlement || locked.Waived != BlockWrites {
 		t.Errorf("a waiver of changes lifted the plan block: %+v", locked)
 	}
 }
 
 func TestAWaiverWithNoEndLiftsNothing(t *testing.T) {
-	st := Standing{Stage: "locked", Block: BlockChanges | BlockPlan}
-	if got := st.Waive(time.Now(), Waiver{Lifts: BlockChanges | BlockPlan}); got != st {
+	st := Standing{Stage: "locked", Block: BlockWrites | BlockEntitlement}
+	if got := st.Waive(time.Now(), Waiver{Lifts: BlockWrites | BlockEntitlement}); got != st {
 		t.Errorf("Waive = %+v", got)
 	}
 }
@@ -198,31 +199,90 @@ func TestAWaiverWithNoEndLiftsNothing(t *testing.T) {
 func TestAWaiverThatLiftsNothingLeavesNext(t *testing.T) {
 	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 	st := Standing{Stage: "grace", Next: now.Add(7 * day)}
-	if got := st.Waive(now, Waiver{Lifts: BlockChanges, Until: now.Add(day)}); got != st {
+	if got := st.Waive(now, Waiver{Lifts: BlockWrites, Until: now.Add(day)}); got != st {
 		t.Errorf("Waive = %+v", got)
 	}
 }
 
 func TestNextIsTheSoonerOfTheStageAndTheWaiver(t *testing.T) {
 	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
-	st := Standing{Stage: "read_only", Block: BlockChanges, Next: now.Add(30 * day)}
-	if got := st.Waive(now, Waiver{Lifts: BlockChanges, Until: now.Add(40 * day)}); !got.Next.Equal(now.Add(30 * day)) {
+	st := Standing{Stage: "read_only", Block: BlockWrites, Next: now.Add(30 * day)}
+	if got := st.Waive(now, Waiver{Lifts: BlockWrites, Until: now.Add(40 * day)}); !got.Next.Equal(now.Add(30 * day)) {
 		t.Errorf("a later waiver moved Next: %+v", got)
 	}
-	if got := st.Waive(now, Waiver{Lifts: BlockChanges, Until: now.Add(5 * day)}); !got.Next.Equal(now.Add(5 * day)) {
+	if got := st.Waive(now, Waiver{Lifts: BlockWrites, Until: now.Add(5 * day)}); !got.Next.Equal(now.Add(5 * day)) {
 		t.Errorf("a sooner waiver did not move Next: %+v", got)
 	}
 }
 
 func TestWaiversTogether(t *testing.T) {
 	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
-	st := Standing{Stage: "locked", Block: BlockChanges | BlockPlan}
+	st := Standing{Stage: "locked", Block: BlockWrites | BlockEntitlement}
 	got := st.Waive(now,
-		Waiver{Lifts: BlockChanges | BlockPlan, Until: now.Add(-day)},
-		Waiver{Lifts: BlockPlan, Until: now.Add(10 * day)},
-		Waiver{Lifts: BlockChanges, Until: now.Add(3 * day)},
+		Waiver{Lifts: BlockWrites | BlockEntitlement, Until: now.Add(-day)},
+		Waiver{Lifts: BlockEntitlement, Until: now.Add(10 * day)},
+		Waiver{Lifts: BlockWrites, Until: now.Add(3 * day)},
 	)
-	if got.Block != 0 || got.Waived != BlockChanges|BlockPlan || !got.Next.Equal(now.Add(3*day)) || got.Check(Write) != nil {
+	if got.Block != 0 || got.Waived != BlockWrites|BlockEntitlement || !got.Next.Equal(now.Add(3*day)) || got.Check(Write) != nil {
 		t.Errorf("Waive = %+v", got)
+	}
+}
+
+func TestAllows(t *testing.T) {
+	const other Access = 200
+	refused := map[Block][]Access{
+		0:                         {},
+		BlockWrites:               {Write, other},
+		BlockEntitlement:          {Read, Write, other},
+		BlockChange:               {Change, other},
+		BlockBilling:              {},
+		BlockWrites | BlockChange: {Write, Change, other},
+		BlockWrites | BlockChange | BlockEntitlement | BlockBilling: {Read, Write, Change, other},
+	}
+	for b, want := range refused {
+		for _, a := range []Access{Read, Write, Change, other} {
+			st := Standing{Stage: "s", Block: b}
+			if got := st.Allows(a); got == slices.Contains(want, a) {
+				t.Errorf("Block %04b allows Access %d = %v", b, a, got)
+			}
+			if (st.Check(a) == nil) != st.Allows(a) {
+				t.Errorf("Block %04b: Check(%d) disagrees with Allows", b, a)
+			}
+		}
+	}
+	// Every combination: each Access is refused by its own bits and by no other.
+	refusedBy := map[Access]Block{
+		Read: BlockEntitlement, Write: BlockEntitlement | BlockWrites, Change: BlockChange,
+		other: BlockEntitlement | BlockWrites | BlockChange,
+	}
+	for b := range Block(16) {
+		for a, by := range refusedBy {
+			if got := (Standing{Block: b}).Allows(a); got != (b&by == 0) {
+				t.Errorf("Block %04b allows Access %d = %v", b, a, got)
+			}
+		}
+	}
+}
+
+func TestTheDeprecatedNamesKeepTheirValues(t *testing.T) {
+	if BlockChanges != BlockWrites || BlockPlan != BlockEntitlement || BlockWrites != 1 || BlockEntitlement != 2 {
+		t.Errorf("BlockChanges %d, BlockPlan %d, BlockWrites %d, BlockEntitlement %d", BlockChanges, BlockPlan, BlockWrites, BlockEntitlement)
+	}
+	if BlockChange != 4 || BlockBilling != 8 {
+		t.Errorf("BlockChange %d, BlockBilling %d", BlockChange, BlockBilling)
+	}
+}
+
+func TestAWaiverLiftsTheNewBlocks(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	locked := Standing{Stage: StageLocked, Block: BlockWrites | BlockChange | BlockEntitlement | BlockBilling}
+
+	renewing := locked.Waive(now, Waiver{Lifts: BlockChange, Until: now.Add(day)})
+	if !renewing.Allows(Change) || renewing.Allows(Read) || !renewing.Blocks(BlockBilling) || renewing.Waived != BlockChange {
+		t.Errorf("a waiver of changes: %+v", renewing)
+	}
+	off := locked.Waive(now, Waiver{Lifts: ^Block(0), Until: now.Add(day)})
+	if off.Block != 0 || off.Waived != locked.Block || !off.Next.Equal(now.Add(day)) {
+		t.Errorf("a waiver of everything: %+v", off)
 	}
 }

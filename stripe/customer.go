@@ -237,32 +237,32 @@ func (c *Client) Invoices(ctx context.Context, p InvoiceParams) (invoices []Invo
 // held to the same rule. Store it for the customer on every invoice event
 // ([Event.CustomerID]), and read the stored value at request time.
 //
-// An invoice marked uncollectible is still owed: it is written off in the accounts, but the
-// customer has not paid it. A void invoice is not owed.
+// Only an open invoice is owed. Marking one uncollectible is how a host forgives a debt,
+// as Kill Bill leaves a written-off invoice out of what is unpaid, so it no longer counts;
+// nor does a void one. Stripe must therefore never mark an invoice uncollectible on its
+// own: under "Manage failed payments for subscriptions", set the invoice status for when
+// every retry fails to leave the invoice past due, never to mark it uncollectible.
 func (c *Client) UnpaidSince(ctx context.Context, customerID string) (time.Time, error) {
 	if customerID == "" {
 		return time.Time{}, errors.New("stripe: no customer id")
 	}
 	var oldest time.Time
-	for _, status := range []InvoiceStatus{InvoiceOpen, InvoiceUncollectible} {
-		after := ""
-		for {
-			page, more, err := c.Invoices(ctx, InvoiceParams{CustomerID: customerID, Status: status, After: after, Limit: maxPage})
-			if err != nil {
-				return time.Time{}, err
-			}
-			for _, inv := range page {
-				if !inv.Due.IsZero() && (oldest.IsZero() || inv.Due.Before(oldest)) {
-					oldest = inv.Due
-				}
-			}
-			if !more || len(page) == 0 {
-				break
-			}
-			after = page[len(page)-1].ID
+	after := ""
+	for {
+		page, more, err := c.Invoices(ctx, InvoiceParams{CustomerID: customerID, Status: InvoiceOpen, After: after, Limit: maxPage})
+		if err != nil {
+			return time.Time{}, err
 		}
+		for _, inv := range page {
+			if !inv.Due.IsZero() && (oldest.IsZero() || inv.Due.Before(oldest)) {
+				oldest = inv.Due
+			}
+		}
+		if !more || len(page) == 0 {
+			return oldest, nil
+		}
+		after = page[len(page)-1].ID
 	}
-	return oldest, nil
 }
 
 // PaidOutOfBandParams is the invoice [Client.MarkPaidOutOfBand] records as paid.

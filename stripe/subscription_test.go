@@ -326,7 +326,7 @@ func TestDecodeAWholeSubscription(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s.ID == "" || s.CustomerID == "" || s.ItemID == "" || s.PriceID == "" || s.Status == "" ||
-		s.CurrentPeriodEnd.IsZero() || s.Created.IsZero() {
+		s.CurrentPeriodEnd.IsZero() || s.Created.IsZero() || s.CollectionPause != PauseMarkUncollectible {
 		t.Errorf("decoded %+v", s)
 	}
 }
@@ -353,8 +353,74 @@ func FuzzDecode(f *testing.F) {
 		if one := len(raw.Items.Data) == 1; one && s.ItemID != raw.Items.Data[0].ID || !one && s.ItemID != "" {
 			t.Errorf("decode(%s) item %q, from %d items", body, s.ItemID, len(raw.Items.Data))
 		}
+		if paused := raw.PauseCollection != nil; !paused && s.CollectionPause != "" || paused && s.CollectionPause != raw.PauseCollection.Behavior {
+			t.Errorf("decode(%s) pause %q", body, s.CollectionPause)
+		}
 		_ = s.Standing()
 	})
+}
+
+func TestDecodeReadsThePause(t *testing.T) {
+	cases := map[string]struct {
+		pause    string
+		behavior PauseBehavior
+		resumes  time.Time
+	}{
+		"collecting":           {`null`, "", time.Time{}},
+		"paused until resumed": {`{"behavior":"void","resumes_at":null}`, PauseVoid, time.Time{}},
+		"paused until a time":  {`{"behavior":"keep_as_draft","resumes_at":1767225600}`, PauseKeepAsDraft, time.Unix(1767225600, 0).UTC()},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var raw stripeSubscription
+			if err := json.Unmarshal([]byte(`{"id":"sub_1","status":"past_due","pause_collection":`+tc.pause+`}`), &raw); err != nil {
+				t.Fatal(err)
+			}
+			s, err := raw.decode()
+			if err != nil || s.CollectionPause != tc.behavior || !s.CollectionResumesAt.Equal(tc.resumes) || s.Status != SubscriptionPastDue {
+				t.Errorf("decode = %+v, %v", s, err)
+			}
+		})
+	}
+}
+
+func TestSetCollectionPaused(t *testing.T) {
+	c, got := stripeServer(t, 200, oneItem)
+	if _, err := c.SetCollectionPaused(t.Context(), "sub_1", CollectionParams{Paused: true, IdempotencyKey: "collection:sub_1:paused:1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got.method != http.MethodPost || got.path != "/v1/subscriptions/sub_1" ||
+		got.form.Get("pause_collection[behavior]") != "void" || len(got.form) != 1 ||
+		got.header.Get("Idempotency-Key") != "collection:sub_1:paused:1" {
+		t.Errorf("pausing sent %s %s %v %v", got.method, got.path, got.form, got.header)
+	}
+
+	if _, err := c.SetCollectionPaused(t.Context(), "sub_1", CollectionParams{IdempotencyKey: "collection:sub_1:resumed:1"}); err != nil {
+		t.Fatal(err)
+	}
+	if !got.form.Has("pause_collection") || got.form.Get("pause_collection") != "" || len(got.form) != 1 ||
+		got.header.Get("Idempotency-Key") != "collection:sub_1:resumed:1" {
+		t.Errorf("resuming sent %v %v, want pause_collection unset", got.form, got.header)
+	}
+
+	if _, err := c.SetCollectionPaused(t.Context(), "sub_1", CollectionParams{Paused: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got.header.Get("Idempotency-Key") != "" {
+		t.Errorf("sent an idempotency key nobody gave: %v", got.header)
+	}
+	if _, err := refusingServer(t).SetCollectionPaused(t.Context(), "", CollectionParams{Paused: true}); err == nil {
+		t.Error("SetCollectionPaused with no subscription succeeded")
+	}
+}
+
+// Pausing only sets a field, so a pause that got no answer may be sent again without a key.
+func TestAnUnansweredPauseIsRetryable(t *testing.T) {
+	c, _ := stripeServer(t, http.StatusServiceUnavailable, `{}`)
+	_, err := c.SetCollectionPaused(t.Context(), "sub_1", CollectionParams{Paused: true})
+	if !Retryable(err) {
+		t.Errorf("Retryable(%v) = false", err)
+	}
 }
 
 func TestCreateCustomer(t *testing.T) {

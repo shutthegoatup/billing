@@ -44,9 +44,30 @@ type Subscription struct {
 	CurrentPeriodEnd  time.Time
 	TrialEnd          time.Time
 	CancelAtPeriodEnd bool
-	Metadata          map[string]string
-	Created           time.Time
+	// CollectionPause is what Stripe does with invoices while collection is paused, and
+	// empty while it collects. [Client.SetCollectionPaused] pauses with [PauseVoid]; a pause
+	// made another way, such as in Stripe's dashboard, may still accrue or forgive.
+	CollectionPause PauseBehavior
+	// CollectionResumesAt is when a paused collection resumes by itself, and zero if it
+	// waits to be resumed.
+	CollectionResumesAt time.Time
+	Metadata            map[string]string
+	Created             time.Time
 }
+
+// PauseBehavior is what Stripe does with the invoices a subscription raises while its
+// collection is paused. Pausing collection leaves the subscription's status as it was.
+type PauseBehavior string
+
+const (
+	// PauseVoid voids them, so nothing accrues for the paused period.
+	PauseVoid PauseBehavior = "void"
+	// PauseKeepAsDraft keeps them as drafts, to be finalised once collection resumes.
+	PauseKeepAsDraft PauseBehavior = "keep_as_draft"
+	// PauseMarkUncollectible marks them uncollectible, which [Client.UnpaidSince] does not
+	// count as owed.
+	PauseMarkUncollectible PauseBehavior = "mark_uncollectible"
+)
 
 // Live reports whether the subscription is a contract still in force, paid up or not: a
 // trial, or a subscription that is active, past due, unpaid or whose first payment has not
@@ -79,7 +100,7 @@ func (s Subscription) Standing() entitlement.Standing {
 	case SubscriptionActive, SubscriptionTrialing, SubscriptionPastDue:
 		return entitlement.Standing{Stage: string(s.Status)}
 	default:
-		return entitlement.Standing{Stage: string(s.Status), Block: entitlement.BlockPlan}
+		return entitlement.Standing{Stage: string(s.Status), Block: entitlement.BlockEntitlement}
 	}
 }
 
@@ -92,7 +113,11 @@ type stripeSubscription struct {
 	CancelAtPeriodEnd bool               `json:"cancel_at_period_end"`
 	Metadata          map[string]string  `json:"metadata"`
 	Created           int64              `json:"created"`
-	Items             struct {
+	PauseCollection   *struct {
+		Behavior  PauseBehavior `json:"behavior"`
+		ResumesAt int64         `json:"resumes_at"`
+	} `json:"pause_collection"`
+	Items struct {
 		Data []struct {
 			ID               string `json:"id"`
 			Quantity         int    `json:"quantity"`
@@ -123,6 +148,9 @@ func (raw stripeSubscription) decode() (Subscription, error) {
 		Created:           unixTime(raw.Created),
 		CurrentPeriodEnd:  unixTime(raw.CurrentPeriodEnd),
 		TrialEnd:          unixTime(raw.TrialEnd),
+	}
+	if p := raw.PauseCollection; p != nil {
+		s.CollectionPause, s.CollectionResumesAt = p.Behavior, unixTime(p.ResumesAt)
 	}
 	if len(raw.Items.Data) == 1 {
 		item := raw.Items.Data[0]
@@ -285,6 +313,33 @@ func (c *Client) KeepRenewing(ctx context.Context, id string) (Subscription, err
 func (c *Client) setCancelAtPeriodEnd(ctx context.Context, id string, cancel bool) (Subscription, error) {
 	form := url.Values{"cancel_at_period_end": {strconv.FormatBool(cancel)}}
 	return c.subscription(ctx, id, call{method: http.MethodPost, form: form, sets: true})
+}
+
+// CollectionParams is what [Client.SetCollectionPaused] asks Stripe for.
+type CollectionParams struct {
+	// Paused pauses collection with [PauseVoid], or resumes it when false.
+	Paused bool
+	// IdempotencyKey should name this one change, such as the id of the host's job that
+	// makes it, and its direction. Stripe answers a reused key with its first reply, so a
+	// resume keyed like the pause it undoes does nothing.
+	IdempotencyKey string
+}
+
+// SetCollectionPaused pauses or resumes collecting a subscription's payments: what a host
+// does while a standing has [entitlement.BlockBilling], Kill Bill's blockBilling. While
+// paused, each invoice the subscription raises is voided, so nothing accrues for the
+// period, and its status stays as it was. An invoice raised before the pause is still open and still
+// retried, and paying it is what ends the standing that paused collection.
+//
+// Nothing calls it for the host: compare the stored [Subscription.CollectionPause] with
+// [PauseVoid] on each change of standing, and at [entitlement.Standing.Next], and call it
+// when they differ.
+func (c *Client) SetCollectionPaused(ctx context.Context, id string, p CollectionParams) (Subscription, error) {
+	form := url.Values{"pause_collection": {""}}
+	if p.Paused {
+		form = url.Values{"pause_collection[behavior]": {string(PauseVoid)}}
+	}
+	return c.subscription(ctx, id, call{method: http.MethodPost, form: form, idempotencyKey: p.IdempotencyKey, sets: true})
 }
 
 // subscription calls one subscription's endpoint. An empty id would name the collection,

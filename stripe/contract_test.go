@@ -54,6 +54,14 @@ func TestEveryRequestIsOneStripeAccepts(t *testing.T) {
 		"CancelAtPeriodEnd": func() error { _, err := c.CancelSubscriptionAtPeriodEnd(ctx, sub.ID); return err },
 		"KeepRenewing":      func() error { _, err := c.KeepRenewing(ctx, sub.ID); return err },
 		"Cancel":            func() error { _, err := c.CancelSubscription(ctx, sub.ID); return err },
+		"SetCollectionPaused": func() error {
+			_, err := c.SetCollectionPaused(ctx, sub.ID, CollectionParams{Paused: true, IdempotencyKey: "collection:paused:1"})
+			return err
+		},
+		"SetCollectionPaused, resuming": func() error {
+			_, err := c.SetCollectionPaused(ctx, sub.ID, CollectionParams{IdempotencyKey: "collection:resumed:1"})
+			return err
+		},
 		"CreatePortalSession": func() error {
 			_, err := c.CreatePortalSession(ctx, PortalParams{CustomerID: customer, ReturnURL: "https://app.example/billing"})
 			return err

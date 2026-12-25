@@ -123,6 +123,12 @@ func (f *fakeStripe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if c := r.PostForm.Get("cancel_at_period_end"); c != "" {
 				sub["cancel_at_period_end"] = c == "true"
 			}
+			if r.PostForm.Has("pause_collection") {
+				sub["pause_collection"] = nil
+			}
+			if b := r.PostForm.Get("pause_collection[behavior]"); b != "" {
+				sub["pause_collection"] = map[string]any{"behavior": b, "resumes_at": nil}
+			}
 		}
 		out = sub
 	default:
@@ -171,9 +177,13 @@ func (f *fakeStripe) event(id, status string, renews bool) delivery {
 		f.t.Fatalf("Stripe never moves a subscription from %s to %s", from, status)
 	}
 	switch {
-	case status == "past_due" && sub["status"] != "past_due":
+	case status == "past_due" && (sub["status"] != "past_due" || renews):
+		invoice := "open"
+		if p, ok := sub["pause_collection"].(map[string]any); ok && p["behavior"] == "void" {
+			invoice = "void"
+		}
 		f.invoices = append(f.invoices, map[string]any{
-			"id": f.id("in"), "object": "invoice", "customer": sub["customer"], "status": "open",
+			"id": f.id("in"), "object": "invoice", "customer": sub["customer"], "status": invoice,
 			"status_transitions": map[string]any{"finalized_at": f.now.Unix()},
 		})
 	case status == "active":
@@ -226,7 +236,7 @@ type host struct {
 
 var readOnlyAfterAWeek = entitlement.Policy{
 	{Name: "grace"},
-	{Name: "read_only", After: 7 * 24 * time.Hour, Block: entitlement.BlockChanges},
+	{Name: "read_only", After: 7 * 24 * time.Hour, Block: entitlement.BlockWrites},
 }
 
 func newHost(f *fakeStripe, c *stripe.Client) *host {
@@ -266,17 +276,37 @@ func (h *host) receive(t *testing.T, d delivery) {
 	}
 }
 
-func (h *host) createProject(subscription string) error {
-	sub := h.latest[subscription]
+func (h *host) standing(sub stripe.Subscription) entitlement.Standing {
 	if !sub.Live() {
-		return entitlement.Standing{Stage: string(sub.Status), Block: entitlement.BlockPlan}.Check(entitlement.Write)
+		return entitlement.Standing{Stage: string(sub.Status), Block: entitlement.BlockEntitlement}
 	}
 	policy, ok := h.terms[sub.CustomerID]
 	if !ok {
 		policy = readOnlyAfterAWeek
 	}
 	now := h.now()
-	return policy.At(h.unpaid[sub.CustomerID], now).Waive(now, h.waivers[sub.CustomerID]...).Check(entitlement.Write)
+	return policy.At(h.unpaid[sub.CustomerID], now).Waive(now, h.waivers[sub.CustomerID]...)
+}
+
+func (h *host) createProject(subscription string) error {
+	return h.standing(h.latest[subscription]).Check(entitlement.Write)
+}
+
+// reconcile is what the host runs on each change of standing and at its Next: Stripe stops
+// charging while the standing blocks billing, and only while it does.
+func (h *host) reconcile(t *testing.T, subscription string) {
+	t.Helper()
+	sub := h.latest[subscription]
+	hold := h.standing(sub).Blocks(entitlement.BlockBilling)
+	if hold == (sub.CollectionPause == stripe.PauseVoid) {
+		return
+	}
+	key := fmt.Sprintf("collection:%s:%t:%d", sub.ID, hold, h.now().Unix())
+	got, err := h.client.SetCollectionPaused(context.Background(), sub.ID, stripe.CollectionParams{Paused: hold, IdempotencyKey: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.latest[sub.ID] = got
 }
 
 func TestASeatSubscriptionsLife(t *testing.T) {
@@ -469,9 +499,10 @@ func TestAReplayedEventIsRefused(t *testing.T) {
 func TestAStudioInvoicedByHandLapses(t *testing.T) {
 	const day = 24 * time.Hour
 	policy := entitlement.Policy{
-		{Name: "grace"},
-		{Name: "read_only", After: 7 * day, Block: entitlement.BlockChanges},
-		{Name: "locked", After: 37 * day, Block: entitlement.BlockChanges | entitlement.BlockPlan},
+		{Name: entitlement.StageGrace},
+		{Name: entitlement.StageReadOnly, After: 7 * day, Block: entitlement.BlockWrites | entitlement.BlockChange},
+		{Name: entitlement.StageLocked, After: 37 * day, Block: entitlement.BlockWrites | entitlement.BlockChange |
+			entitlement.BlockEntitlement | entitlement.BlockBilling},
 	}
 	due := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	steps := []struct {
@@ -535,14 +566,14 @@ func TestBeingBehindOnPayingIsTheHostsTermsNotStripes(t *testing.T) {
 	studio, enterprise, waived := subscribe("cus_studio"), subscribe("cus_enterprise"), subscribe("cus_waived")
 	h.terms["cus_enterprise"] = entitlement.Policy{
 		{Name: "grace"},
-		{Name: "read_only", After: 60 * day, Block: entitlement.BlockChanges},
+		{Name: "read_only", After: 60 * day, Block: entitlement.BlockWrites},
 	}
 
 	for _, sub := range []string{studio, enterprise, waived} {
 		h.receive(t, fake.event(sub, "past_due", true))
 	}
 	fake.advance(21 * day)
-	h.waivers["cus_waived"] = []entitlement.Waiver{{Lifts: entitlement.BlockChanges, Until: fake.clock().Add(10 * day)}}
+	h.waivers["cus_waived"] = []entitlement.Waiver{{Lifts: entitlement.BlockWrites, Until: fake.clock().Add(10 * day)}}
 	for _, sub := range []string{studio, enterprise, waived} {
 		h.receive(t, fake.event(sub, "unpaid", false))
 	}
@@ -573,5 +604,61 @@ func TestBeingBehindOnPayingIsTheHostsTermsNotStripes(t *testing.T) {
 	}
 	if !h.unpaid["cus_studio"].IsZero() {
 		t.Errorf("paid in cash, still unpaid since %v", h.unpaid["cus_studio"])
+	}
+}
+
+// Kill Bill's blockBilling: while locked, a renewal raises nothing the tenant owes, the
+// invoice from before the lock is still the one to pay, and paying it lifts the lock and
+// resumes collection.
+func TestALockedTenantAccruesNothing(t *testing.T) {
+	ctx := t.Context()
+	day := 24 * time.Hour
+	fake, c := newFakeStripe(t, time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
+	h := newHost(fake, c)
+	sub, err := c.CreateSubscription(ctx, stripe.SubscriptionParams{CustomerID: "cus_1", PriceID: "price_seat", Quantity: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.terms["cus_1"] = entitlement.Policy{
+		{Name: entitlement.StageGrace},
+		{Name: entitlement.StageReadOnly, After: 7 * day, Block: entitlement.BlockWrites | entitlement.BlockChange},
+		{Name: entitlement.StageLocked, After: 37 * day, Block: entitlement.BlockWrites | entitlement.BlockChange |
+			entitlement.BlockEntitlement | entitlement.BlockBilling},
+	}
+
+	h.receive(t, fake.event(sub.ID, "past_due", true))
+	declined := fake.clock()
+	h.reconcile(t, sub.ID)
+	if got := h.latest[sub.ID].CollectionPause; got != "" {
+		t.Fatalf("paused %q in grace", got)
+	}
+
+	fake.advance(37 * day)
+	h.reconcile(t, sub.ID)
+	if got, _ := c.GetSubscription(ctx, sub.ID); got.CollectionPause != stripe.PauseVoid || got.Status != stripe.SubscriptionPastDue {
+		t.Fatalf("locked: %+v, want collection paused, still past_due", got)
+	}
+	h.reconcile(t, sub.ID)
+
+	fake.advance(day)
+	h.receive(t, fake.event(sub.ID, "past_due", true))
+	if !h.unpaid["cus_1"].Equal(declined) {
+		t.Errorf("renewed while locked: unpaid since %v, want %v", h.unpaid["cus_1"], declined)
+	}
+	voided, _, err := c.Invoices(ctx, stripe.InvoiceParams{CustomerID: "cus_1", Status: stripe.InvoiceVoid})
+	if err != nil || len(voided) != 1 {
+		t.Fatalf("invoices voided while locked: %+v, %v", voided, err)
+	}
+	if err := h.standing(h.latest[sub.ID]).Check(entitlement.Read); err == nil {
+		t.Error("locked, still reading")
+	}
+
+	h.receive(t, fake.event(sub.ID, "active", false))
+	h.reconcile(t, sub.ID)
+	if got, _ := c.GetSubscription(ctx, sub.ID); got.CollectionPause != "" {
+		t.Errorf("paid, collection still paused: %q", got.CollectionPause)
+	}
+	if err := h.createProject(sub.ID); err != nil {
+		t.Errorf("paid, still locked: %v", err)
 	}
 }
