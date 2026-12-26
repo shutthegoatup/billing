@@ -11,7 +11,7 @@ import (
 )
 
 // mayiCases is testdata/mayi/decide.json: what mayi 0.1 says a producer decides and
-// writes. It is spec/cases/decide.json of github.com/shutthegoatup/mayi at commit ebb803b.
+// writes. It is spec/cases/decide.json of github.com/shutthegoatup/mayi at commit ffb5850.
 type mayiCases struct {
 	Catalogue []struct {
 		Name   string `json:"name"`
