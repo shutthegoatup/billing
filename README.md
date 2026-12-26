@@ -22,8 +22,8 @@ Charging for a product, for Go, in three packages:
   Nothing in it has been run against Adyen yet, only against its API specification.
 - `entitlement`: what a tenant's billing blocks now, in Kill Bill's terms (writes, the
   entitlement, billing changes, billing itself), from stages after an unpaid due date; and
-  one 402 problem for every request refused because of the plan, its standing or a limit.
-  It knows no provider.
+  the problem a request is refused with because of the plan, its standing or a limit, as
+  [mayi](https://github.com/shutthegoatup/mayi) defines it. It knows no provider.
 
 No dependencies beyond the standard library. What a subscription buys — plans, tiers,
 limits, seats — and where it is stored stay in the product. The packages keep nothing.
@@ -230,7 +230,7 @@ if err := st.Check(access); err != nil {
 	return err // an *entitlement.Denial
 }
 if !plan.Includes("gift-cards") {
-	return entitlement.Feature("gift-cards", "pro")
+	return entitlement.Feature("gift-cards")
 }
 if members >= plan.MaxMembers {
 	return entitlement.Limit("members", plan.MaxMembers, members)
@@ -279,19 +279,29 @@ can take out another. Paying, the portal and its card flow, and cancelling are n
 
 `Check` treats a blocked entitlement as a locked account and refuses even reads; a product
 with a free plan to fall back to asks `Blocks(entitlement.BlockEntitlement)` first and checks
-the free plan's limits instead. A `Denial` is an error and an `http.Handler`, written as an
-RFC 9457 problem with status 402. Find one in an error chain with
-`errors.AsType[*entitlement.Denial](err)`:
+the free plan's limits instead. A `Denial` is an error and an `http.Handler`, written as the
+RFC 9457 problem that [mayi](https://github.com/shutthegoatup/mayi) defines for its reason.
+Find one in an error chain with `errors.AsType[*entitlement.Denial](err)`:
 
 ```json
-{"type": "https://shutthegoatup.com/problems/not-entitled", "title": "Not entitled",
- "status": 402, "detail": "your plan's members limit of 5 is reached",
- "reason": "limit", "feature": "members", "limit": 5, "used": 5,
- "upgrade_url": "https://app.example/billing"}
+{"type": "https://shutthegoatup.com/mayi/problems/quota", "title": "Limit reached",
+ "status": 403, "quota": {"name": "members", "used": 5, "hardLimit": 5}}
 ```
 
-402 is for what paying would allow. Keep 403 for what the caller's role does not allow:
-the client offers an upgrade for one and says "ask an admin" for the other.
+| Made by | `type` ends in | Facts |
+| --- | --- | --- |
+| `Standing.Check` | `standing` | `standing.stage` |
+| `entitlement.Feature` | `entitlement` | `entitlement.feature` |
+| `entitlement.Limit` | `quota` | `quota.name`, `quota.used`, `quota.hardLimit` |
+
+The status is 403 for all three, as it is for what the caller's role does not allow: RFC
+9110 reserves 402. A client tells them apart by the problem's `type`. It offers an upgrade
+or a payment for these, and says "ask an admin" for a role.
+
+A denial carries facts only. Which plan to move to, what it costs and where to pay are the
+product's to show, and `Detail` is for a sentence in its own words. A denial made without
+a fact its reason needs, such as a standing whose stage has no name, is a plain 403 of
+type `about:blank`, so name every stage that blocks.
 
 ## Prices
 

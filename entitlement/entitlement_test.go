@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -64,64 +62,32 @@ func TestCheckNamesTheStage(t *testing.T) {
 		t.Errorf("a read was refused: %v", err)
 	}
 	d, ok := errors.AsType[*Denial](fmt.Errorf("creating a workspace: %w", st.Check(Write)))
-	if !ok || d.Reason != ReasonStanding || d.Stage != "read_only" {
+	if !ok || d.Reason() != ReasonStanding || d.Stage() != "read_only" {
 		t.Errorf("denial %+v", d)
 	}
 }
 
-func TestDenialIsAProblem(t *testing.T) {
+func TestADenialIsAProblemWithTheProductsDetail(t *testing.T) {
 	d := Limit("members", 5, 5)
-	d.Required, d.UpgradeURL = "team", "https://app.example/billing"
-	rec := httptest.NewRecorder()
-	d.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/members", nil))
-
-	if rec.Code != http.StatusPaymentRequired || rec.Header().Get("Content-Type") != "application/problem+json" {
-		t.Errorf("wrote %d %s", rec.Code, rec.Header().Get("Content-Type"))
-	}
-	var got map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]any{
-		"type": ProblemType, "title": "Not entitled", "status": 402.0,
-		"detail": "your plan's members limit of 5 is reached",
-		"reason": "limit", "feature": "members", "required": "team", "limit": 5.0, "used": 5.0,
-		"upgrade_url": "https://app.example/billing",
-	}
-	if len(got) != len(want) {
-		t.Errorf("problem %v", got)
-	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("%s = %v, want %v", k, got[k], v)
-		}
+	d.Detail = "Ask an owner to add seats."
+	const want = `{"type":"https://shutthegoatup.com/mayi/problems/quota","title":"Limit reached","status":403,` +
+		`"detail":"Ask an owner to add seats.","quota":{"name":"members","used":5,"hardLimit":5}}`
+	if got, err := json.Marshal(d); err != nil || string(got) != want {
+		t.Errorf("got %s, %v\nwant %s", got, err, want)
 	}
 }
 
-func TestDetail(t *testing.T) {
-	cases := map[string]*Denial{
-		"gift-cards needs the pro plan":           Feature("gift-cards", "pro"),
-		"exports is not included in your plan":    Feature("exports", ""),
-		"your account is locked until it is paid": {Reason: ReasonStanding, Stage: "locked"},
-		"a sentence of the host's own":            {Reason: ReasonFeature, Detail: "a sentence of the host's own"},
+func TestErrorIsTheDetailOrASentenceFromTheFacts(t *testing.T) {
+	cases := map[string]error{
+		"exports is not included in your plan":    Feature("exports"),
+		"your plan's seats limit of 5 is reached": Limit("seats", 5, 5),
+		"your account is locked until it is paid": Standing{Stage: "locked", Block: BlockEntitlement}.Check(Read),
+		"a sentence of the host's own":            &Denial{Detail: "a sentence of the host's own"},
+		"not allowed":                             &Denial{},
 	}
-	for want, d := range cases {
+	for want, err := range cases {
 		t.Run(want, func(t *testing.T) {
-			if got := d.Error(); got != want {
-				t.Errorf("Error = %q, want %q", got, want)
-			}
-		})
-	}
-}
-
-func TestDetailWithoutTheNumbers(t *testing.T) {
-	cases := map[string]*Denial{
-		"your plan's seats limit is reached": {Reason: ReasonLimit, Feature: "seats"},
-		"not included in your plan":          {},
-	}
-	for want, d := range cases {
-		t.Run(want, func(t *testing.T) {
-			if got := d.Error(); got != want {
+			if got := err.Error(); got != want {
 				t.Errorf("Error = %q, want %q", got, want)
 			}
 		})
@@ -155,12 +121,6 @@ func TestOfStagesWithTheSameAfterTheLaterApplies(t *testing.T) {
 	due := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	if st := p.At(due, due); st.Stage != "read_only" {
 		t.Errorf("At = %+v, want read_only", st)
-	}
-}
-
-func TestAStandingDenialWithNoStageStillReads(t *testing.T) {
-	if got := (Standing{Block: BlockEntitlement}).Check(Read).Error(); strings.Contains(got, "  ") {
-		t.Errorf("detail %q", got)
 	}
 }
 

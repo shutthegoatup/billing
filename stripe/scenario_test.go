@@ -357,7 +357,7 @@ func TestASeatSubscriptionsLife(t *testing.T) {
 		}
 		if err != nil {
 			d, ok := errors.AsType[*entitlement.Denial](err)
-			if !ok || d.Reason != entitlement.ReasonStanding || d.Stage != step.refused {
+			if !ok || d.Reason() != entitlement.ReasonStanding || d.Stage() != step.refused {
 				t.Fatalf("%s: denial %+v", step.name, d)
 			}
 		}
