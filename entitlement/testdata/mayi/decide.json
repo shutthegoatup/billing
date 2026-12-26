@@ -11,7 +11,7 @@
     {"name": "export.create", "resource": "studio", "access": "write", "feature": "exports", "limit": "exports"},
     {"name": "plan.change", "resource": "studio", "access": "change"},
     {"name": "invoice.pay", "resource": "studio", "access": "exempt"},
-    {"name": "support.call", "resource": "studio", "access": "exempt", "feature": "phone_support"}
+    {"name": "support.call", "resource": "studio", "access": "exempt", "feature": "phone_support", "limit": "support_calls"}
   ],
   "cases": [
     {
@@ -247,10 +247,17 @@
       "problem": {"type": "https://shutthegoatup.com/mayi/problems/entitlement", "title": "Not included in the plan", "status": 403, "entitlement": {"feature": "phone_support"}}
     },
     {
-      "name": "an exempt action with its feature is allowed in any standing",
+      "name": "an exempt action with its feature and room in its limit is allowed in any standing",
       "asked": {"action": "support.call", "resource": {"type": "studio", "id": "st_9"}},
-      "inputs": {"permitted": true, "standing": {"stage": "locked", "blocks": ["writes", "entitlement", "change"]}, "features": ["phone_support"]},
+      "inputs": {"permitted": true, "standing": {"stage": "locked", "blocks": ["writes", "entitlement", "change"]}, "features": ["phone_support"], "limits": {"support_calls": {"used": 1, "hardLimit": 3}}},
       "decision": {"decision": true}
+    },
+    {
+      "name": "an exempt action still counts against its limit",
+      "asked": {"action": "support.call", "resource": {"type": "studio", "id": "st_9"}},
+      "inputs": {"permitted": true, "features": ["phone_support"], "limits": {"support_calls": {"used": 3, "hardLimit": 3}}},
+      "decision": {"decision": false, "context": {"reason": "quota", "quota": {"name": "support_calls", "used": 3, "hardLimit": 3}}},
+      "problem": {"type": "https://shutthegoatup.com/mayi/problems/quota", "title": "Limit reached", "status": 403, "quota": {"name": "support_calls", "used": 3, "hardLimit": 3}}
     },
     {
       "name": "a hardLimit of 0 is a limit",
